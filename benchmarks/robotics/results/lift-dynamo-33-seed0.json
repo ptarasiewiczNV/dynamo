@@ -1,0 +1,47 @@
+{
+  "task": "robosuite/Lift",
+  "endpoint": "ws://127.0.0.1:18737/v1/realtime/robot/openpi?model=nvidia%2FCosmos3-Nano-Policy-DROID",
+  "seed": 0,
+  "replan": 32,
+  "denoising_steps_override": null,
+  "step_limit": 33,
+  "steps": 33,
+  "success": false,
+  "max_cube_rise_m": 0.0,
+  "max_joint_displacement_rad": 0.5146824727463287,
+  "metadata": {
+    "image_resolution": [
+      540,
+      640
+    ],
+    "n_external_cameras": 2,
+    "needs_wrist_camera": true,
+    "needs_stereo_camera": false,
+    "needs_session_id": true,
+    "action_space": "joint_position"
+  },
+  "chunks": [
+    {
+      "at_step": 0,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "3c28ad610b4b397353fb322935088b983633d7fd7c32a6c21701ac6d2eae7d5b",
+      "latency_s": 3.9433212112635374,
+      "image_sha256": "926628999905b9b0f76d1f2b1dd9958d12582d55575b5bf46aef506e9fc54102",
+      "action_sha256": "ab2505d11f0dbba4aaee2b525f2ad8fd5a8ab370392ca04c1e17fa3c26490ffa"
+    },
+    {
+      "at_step": 32,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "440ad23c93844f9269fd32ec3a9d9dec0261c489975e66300037ab902d16ef28",
+      "latency_s": 3.9451537542045116,
+      "image_sha256": "6a95592d184f57aa7bc82d3a533556840c2480ceb17c4f0dbc74a85b4a323827",
+      "action_sha256": "ba88a5ddf20f4d8759364c922cd69a9c90a3c47cb112f78ac75bf4f77521d56d"
+    }
+  ]
+}

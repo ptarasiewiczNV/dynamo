@@ -20,6 +20,19 @@ from websockets.sync.client import connect
 from tests.robot.openpi_parity.wire import droid_actions, pack, unpack
 
 
+def joint_observation(env, obs):
+    # Each Panda finger travels 4 cm. DROID reports 1 for a closed gripper.
+    closed = np.clip(1 - np.abs(obs["robot0_gripper_qpos"]).sum() / 0.08, 0, 1)
+    joints = env.robots[0].get_robot_joint_positions()
+    return joints.astype(np.float32), np.array([closed], dtype=np.float32)
+
+
+def step_droid(env, row):
+    command = row.copy()
+    command[-1] = 1.0 if row[-1] > 0.5 else -1.0
+    return env.step(command)
+
+
 def observation(env, obs):
     # MuJoCo reads pixels from the bottom left. Compose the three upright RGB
     # views in the same layout as RoboLab's Cosmos3Client.
@@ -32,26 +45,22 @@ def observation(env, obs):
             np.hstack((render("agentview", 320, 180), render("sideview", 320, 180))),
         )
     )
-    # Each Panda finger travels 4 cm. DROID reports 1 for a closed gripper.
-    closed = np.clip(1 - np.abs(obs["robot0_gripper_qpos"]).sum() / 0.08, 0, 1)
-    joints = env.robots[0].get_robot_joint_positions()
+    joints, gripper = joint_observation(env, obs)
     return {
         "prompt": "Pick up the cube.",
         "observation/image": image,
-        "observation/joint_position": joints.astype(np.float32),
-        "observation/gripper_position": np.array([closed], dtype=np.float32),
+        "observation/joint_position": joints,
+        "observation/gripper_position": gripper,
     }
 
 
-def rollout(args):
+def make_lift(seed, steps):
     config = load_composite_controller_config(robot="Panda")
     arm = load_part_controller_config(default_controller="JOINT_POSITION")
     arm.update(input_type="absolute", gripper={"type": "GRIP"})
     config["body_parts"]["right"] = arm
-    if args.capture is not None:
-        args.capture.mkdir(parents=True, exist_ok=False)
-    np.random.seed(args.seed)
-    env = robosuite.make(
+    np.random.seed(seed)
+    return robosuite.make(
         "Lift",
         robots="Panda",
         controller_configs=config,
@@ -60,10 +69,16 @@ def rollout(args):
         has_offscreen_renderer=True,
         use_camera_obs=False,
         reward_shaping=False,
-        seed=args.seed,
-        horizon=args.steps,
+        seed=seed,
+        horizon=steps,
         hard_reset=False,
     )
+
+
+def rollout(args):
+    if args.capture is not None:
+        args.capture.mkdir(parents=True, exist_ok=False)
+    env = make_lift(args.seed, args.steps)
     chunks = []
     steps = 0
     success = False
@@ -108,9 +123,7 @@ def rollout(args):
                     }
                 )
                 for row in actions[: min(args.replan, args.steps - steps)]:
-                    command = row.copy()
-                    command[-1] = 1.0 if row[-1] > 0.5 else -1.0
-                    obs, reward, done, _ = env.step(command)
+                    obs, reward, done, _ = step_droid(env, row)
                     joint_delta = (
                         env.robots[0].get_robot_joint_positions() - initial_joints
                     )

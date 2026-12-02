@@ -20,8 +20,12 @@ Running native vLLM-Omni sequentially on the same GPU with the same model and de
 
 Replaying the exact ten captured observations from the Dynamo repeat against native vLLM-Omni reproduced the handshake and all ten action hashes. Each chunk contained 32 rows of eight finite float32 values. This isolates serving equivalence for all 2,560 action values from the effect of simulator drift. [Fixed-input replay](lift-native-replay.json)
 
+A separate 33-step seed-0 check after a worker restart returned two valid chunks. Its first rendered image matched the 300-step run, but its first action hash differed. This check used a new session and did not replay the original request bytes, so the cause is unresolved. Use captured requests for serving parity comparisons. [33-step result](lift-dynamo-33-seed0.json)
+
 ## RoboLab
 
 The stock RoboLab `Cosmos3Client` at revision `dc338388` drove a separate 96-step Lift episode using observations from MuJoCo. It consumed each of the 32 rows once, replanned from fresh camera views at steps 32 and 64, and moved a joint by 0.887 rad. The cube stayed on the table. [Per-control-step trace](lift-robolab-client-seed0.json)
+
+The checked-in `robolab_lift` runner repeated this test in one Python environment on simulator seed 0. It received three 32 × 8 chunks at steps 0, 32 and 64, moved a joint by 0.899 rad, and recorded zero cube rise over 96 steps. [Repeat result](lift-robolab-client-repeat-seed0.json) · [Run instructions](../README.md#run-the-robolab-client-on-mujoco)
 
 RoboLab 0.3.3, Isaac Lab 2.2.0 and Isaac Sim 5.0.0.0 were installed for the native `BananaInBowlTask` run. The runner reached Kit's first-use Omniverse license prompt before creating the environment. This run produced no Isaac episode or task score. The run command is in the [evaluation guide](../README.md).

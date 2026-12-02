@@ -1,0 +1,53 @@
+{
+  "task": "robosuite/Lift",
+  "robosuite_version": "1.5.2",
+  "metadata": {
+    "image_resolution": [
+      540,
+      640
+    ],
+    "n_external_cameras": 2,
+    "needs_wrist_camera": true,
+    "needs_stereo_camera": false,
+    "needs_session_id": true,
+    "action_space": "joint_position"
+  },
+  "steps": 96,
+  "success": false,
+  "max_cube_rise_m": 0.0,
+  "max_joint_displacement_rad": 0.8987163535433641,
+  "chunks": [
+    {
+      "at_step": 0,
+      "shape": [
+        32,
+        8
+      ],
+      "postprocessed_action_sha256": "c31aec6444d3f2079af26b2438269fc314183e172594bf8a4a8ded5fee1c19e1",
+      "client_infer_s": 5.050492153968662
+    },
+    {
+      "at_step": 32,
+      "shape": [
+        32,
+        8
+      ],
+      "postprocessed_action_sha256": "3a6963e732d9cd77039d285b3fad217f1d3bfa1c8062b62fcf9ea4b9db6062ec",
+      "client_infer_s": 3.9212208190001547
+    },
+    {
+      "at_step": 64,
+      "shape": [
+        32,
+        8
+      ],
+      "postprocessed_action_sha256": "3957e747d83a606c31de181a2ad3358de9e27c767ed6b4fd7b1f985960f8aa4d",
+      "client_infer_s": 3.936251686885953
+    }
+  ],
+  "endpoint": "ws://127.0.0.1:18737/v1/realtime/robot/openpi?model=nvidia%2FCosmos3-Nano-Policy-DROID",
+  "robolab_commit": "dc3383888b7279b4256312268a35a5f9046c44d3",
+  "sim_seed": 0,
+  "policy_seed": null,
+  "step_limit": 96
+}

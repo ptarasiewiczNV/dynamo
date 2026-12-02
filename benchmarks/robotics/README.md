@@ -1,6 +1,6 @@
 # Closed-loop robot policy evaluation
 
-These runners send simulator observations to the OpenPI WebSocket, apply returned joint targets, then render the next observation from the resulting state. Both target `nvidia/Cosmos3-Nano-Policy-DROID`. Use the short robosuite Lift run for a change to the serving path and RoboLab for task evaluation in the DROID environment.
+These runners send simulator observations to the OpenPI WebSocket, apply returned joint targets, then render the next observation from the resulting state. They target `nvidia/Cosmos3-Nano-Policy-DROID`. For a serving change, use the Panda Lift task to capture and replay exact requests or exercise the stock RoboLab client. For a task in RoboLab's DROID environment, use the Isaac Sim runner.
 
 The [measured results](results/README.md) include native-vs-Dynamo action replay, the three-seed Lift evaluation and an A/B test of the denoising-step setting.
 
@@ -34,7 +34,7 @@ Run from the Dynamo checkout. The simulator uses robosuite's Panda arm, absolute
 
 ```bash
 uv venv --python 3.12 /tmp/robot-lift
-uv pip install --python /tmp/robot-lift/bin/python robosuite==1.5.2 'mujoco<3.4' websockets msgspec
+uv pip install --python /tmp/robot-lift/bin/python robosuite==1.5.2 mujoco==3.3.7 numpy==1.26.4 websockets==17.4 msgspec==0.23.0
 MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=1 /tmp/robot-lift/bin/python \
   -m benchmarks.robotics.robosuite_lift --seed 0 --steps 96 --replan 32 \
   --endpoint 'ws://127.0.0.1:8000/v1/realtime/robot/openpi?model=nvidia%2FCosmos3-Nano-Policy-DROID' \
@@ -52,7 +52,24 @@ To isolate serving differences when two simulations diverge, add `--capture obse
   --output native-replay.json
 ```
 
-## RoboLab
+## Run the RoboLab client on MuJoCo
+
+Use the Lift environment above and a source checkout of RoboLab. This entry point renders three full camera views and passes batched tensors to the upstream `Cosmos3Client` on each control step. The client handles image resizing, WebSocket messages, session IDs, gripper binarization and its 32-step action cache. Only the RoboLab Python client is needed for this run.
+
+```bash
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/NVlabs/RoboLab.git /tmp/robot-lift-robolab
+GIT_LFS_SKIP_SMUDGE=1 git -C /tmp/robot-lift-robolab checkout dc3383888b7279b4256312268a35a5f9046c44d3
+uv pip install --python /tmp/robot-lift/bin/python msgpack==1.2.4 pillow==13.0.0
+uv pip install --python /tmp/robot-lift/bin/python torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
+PYTHONPATH=/tmp/robot-lift-robolab OMP_NUM_THREADS=2 MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=1 \
+  timeout 300 /tmp/robot-lift/bin/python -m benchmarks.robotics.robolab_lift \
+  --endpoint 'ws://127.0.0.1:8000/v1/realtime/robot/openpi?model=nvidia%2FCosmos3-Nano-Policy-DROID' \
+  --seed 0 --steps 96 --output lift-robolab-seed0.json
+```
+
+The report records the RoboLab revision, simulator seed, observed replan steps, postprocessed action hashes, maximum joint displacement and Lift outcome. The RoboLab client leaves policy sampling unseeded. Use the fixed-input replay above when comparing individual action values across servers.
+
+## Run a native RoboLab task on Isaac Sim
 
 Clone RoboLab with Git LFS assets available and install its Isaac Sim 5.0 environment following the upstream setup. The simulator needs an RTX-capable device. Use its Python interpreter to run the wrapper from the Dynamo checkout.
 
