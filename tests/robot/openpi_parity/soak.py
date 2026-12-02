@@ -23,7 +23,7 @@ import numpy as np
 import websockets
 
 from .scenarios import make_obs
-from .wire import pack, unpack
+from .wire import droid_actions, pack, unpack
 
 
 async def robot(
@@ -94,22 +94,24 @@ async def amain(args: argparse.Namespace) -> int:
 
     total = identical = 0
     max_abs_err = 0.0
-    errors = 0
+    invalid_a = invalid_b = 0
     for conn_a, conn_b in zip(*replies):
         for (bytes_a, _), (bytes_b, _) in zip(conn_a, conn_b):
             total += 1
-            decoded_a = unpack(bytes_a)
-            if not isinstance(decoded_a, np.ndarray):
-                errors += 1
-            if bytes_a == bytes_b:
-                identical += 1
+            identical += int(bytes_a == bytes_b)
+            try:
+                decoded_a = droid_actions(unpack(bytes_a))
+            except (TypeError, KeyError, ValueError):
+                decoded_a = None
+                invalid_a += 1
+            try:
+                decoded_b = droid_actions(unpack(bytes_b))
+            except (TypeError, KeyError, ValueError):
+                decoded_b = None
+                invalid_b += 1
+            if decoded_a is None or decoded_b is None or bytes_a == bytes_b:
                 continue
-            decoded_b = unpack(bytes_b)
-            if (
-                isinstance(decoded_a, np.ndarray)
-                and isinstance(decoded_b, np.ndarray)
-                and decoded_a.shape == decoded_b.shape
-            ):
+            if decoded_a.shape == decoded_b.shape:
                 max_abs_err = max(
                     max_abs_err, float(np.abs(decoded_a - decoded_b).max())
                 )
@@ -119,7 +121,8 @@ async def amain(args: argparse.Namespace) -> int:
     result = {
         "replies": total,
         "byte_identical": identical,
-        "non_action_replies_on_a": errors,
+        "non_action_replies_on_a": invalid_a,
+        "non_action_replies_on_b": invalid_b,
         "max_abs_err": max_abs_err,
         "p50_overhead_ms_b_minus_a": round(overhead, 1),
     }
@@ -131,7 +134,7 @@ async def amain(args: argparse.Namespace) -> int:
                 fh,
                 indent=1,
             )
-    return 0 if identical == total and errors == 0 else 1
+    return 0 if identical == total and invalid_a == invalid_b == 0 else 1
 
 
 def main() -> None:

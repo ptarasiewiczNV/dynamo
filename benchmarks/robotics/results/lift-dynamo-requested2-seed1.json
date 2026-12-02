@@ -1,0 +1,135 @@
+{
+  "task": "robosuite/Lift",
+  "endpoint": "ws://127.0.0.1:18737/v1/realtime/robot/openpi?model=nvidia%2FCosmos3-Nano-Policy-DROID",
+  "seed": 1,
+  "replan": 32,
+  "denoising_steps_override": 2,
+  "step_limit": 300,
+  "steps": 300,
+  "success": false,
+  "max_cube_rise_m": 0.0,
+  "max_joint_displacement_rad": 1.4299397579257898,
+  "metadata": {
+    "image_resolution": [
+      540,
+      640
+    ],
+    "n_external_cameras": 2,
+    "needs_wrist_camera": true,
+    "needs_stereo_camera": false,
+    "needs_session_id": true,
+    "action_space": "joint_position"
+  },
+  "chunks": [
+    {
+      "at_step": 0,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "a4d6341bf75a07d8237a1534a86b1598ea365afb862d4bc565572324a73bbbb0",
+      "latency_s": 4.084075049031526,
+      "image_sha256": "948257380bee7d7a4c952976bf69078051a61657ea5487121ad753d8e2d02c9a",
+      "action_sha256": "bd3fe251bd35fd3cb2572eea212270907e2e32ec7902ff90211f9cd3559467ba"
+    },
+    {
+      "at_step": 32,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "144b7913bdb3f12fd8fd3067f78d001018ffbe555aac159c9df340e04b185f32",
+      "latency_s": 4.090543655212969,
+      "image_sha256": "b53328b0cee418e5c948c740a55ea3514ccecef4ccd5ff091bd8c674e067841f",
+      "action_sha256": "56c399ba9b95c9deed92d74f0428a637adfe3c639206f94a9d4133f17f48a204"
+    },
+    {
+      "at_step": 64,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "979b665810312c5cdba8e459f8e48975a582982012b9271b0dff00d6f6a46798",
+      "latency_s": 4.095386846922338,
+      "image_sha256": "ee92fb953d2151e3d77563d49bbe36a6fb7afaf1d9f696549e6dc8da88b27c44",
+      "action_sha256": "5832dfe7e431e33f920709edb0a836efd3683b3383fdc47a52169d3ad0ab916a"
+    },
+    {
+      "at_step": 96,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "9bdd543bae1d176413396535e08ccfa9503dbacf0a7b0afa1318c6ad7af4884e",
+      "latency_s": 4.098488477058709,
+      "image_sha256": "8433c4dfa445aeb696bbed19a1937b4d33e992a501cadeed8ab98fe058ae1695",
+      "action_sha256": "4a95ecee4c3f9355fe51e724785be8c82f6b54017dfbbf817f7982d9d3d44d62"
+    },
+    {
+      "at_step": 128,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "3061dffba40baa393422d75564025931d292172052da76a8211474fd818449ef",
+      "latency_s": 4.101780317723751,
+      "image_sha256": "e9ac592c8d57336fba3743d99d64472f847a3a36026cdbcf9f084301f9846f25",
+      "action_sha256": "84a875addb9cdd1f4c38ce954c4af166c69db8c1e8e65bc156bffc1a3297a46e"
+    },
+    {
+      "at_step": 160,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "0a5c9a87183536c746ba44ad2d3164e836362d8cc0073fc13dc0fbe384141a1a",
+      "latency_s": 4.10763502586633,
+      "image_sha256": "db0bd1747962e05e1a17595fb421bda729a05fda2d50fe8a7f4c1d04519665f2",
+      "action_sha256": "f6199e299198ca4029e477871563ce143a914cdc07624e8976f8d7cc2b9262e1"
+    },
+    {
+      "at_step": 192,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "c84d859e37a7b96969fe08d85803f5762e6d2c9ecd68366fe4aedf9503189e8b",
+      "latency_s": 4.110867685638368,
+      "image_sha256": "6bafff76caea9bdf10d84d893830b82c4bf2a516ea236ace84de361d86faafe1",
+      "action_sha256": "376ba5d04fac4601127c0cef197d6cd45be656fe87c7e135d06ca8e50f7dbbe4"
+    },
+    {
+      "at_step": 224,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "b13af1db0ee776a25f6d0cd38971c1ce7fd0387ee2dda2bf1f45a0ba745981c0",
+      "latency_s": 4.113889644853771,
+      "image_sha256": "3ef8e8fa8c22d759057511d2c08087e6b1506fb2d120d04c1a64f9e9ed999ab4",
+      "action_sha256": "7a718900eaca423f8b424e839d20571866c096c2d6f5c9a8e402352bebbfd177"
+    },
+    {
+      "at_step": 256,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "58fb34136d34686b3dd031adfc1b3d590e60c78855ebf3d895b9541963996ec7",
+      "latency_s": 4.1135478019714355,
+      "image_sha256": "a4b03f98eb8220926c517c42a935ad1e584f6fb5ddaba24b1316edbe588593a7",
+      "action_sha256": "4fcdbae2240c71514d42818f45cc0dd0596418c41adf3ede2506fb13c3f6ac91"
+    },
+    {
+      "at_step": 288,
+      "shape": [
+        32,
+        8
+      ],
+      "request_sha256": "18ac563da79396c2f032e106d5418de75567b20bed62a48ee47d1644b204fefd",
+      "latency_s": 4.121300360187888,
+      "image_sha256": "ddf3ef90d4edb4ce8b893dab52dae1fd9ccd2d16aaf2af0ea0d69683d161a023",
+      "action_sha256": "09c8c4a88034c796fa8a69903488f509d02ebe12317e44b09631788dc43f30ba"
+    }
+  ]
+}

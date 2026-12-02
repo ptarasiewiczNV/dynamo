@@ -7,6 +7,7 @@ A scenario is a list of connections; each connection is a list of steps:
 
 - ``("bin", bytes)`` / ``("text", str)``: send one frame.
 - ``("recv", n, timeout_s)``: wait for ``n`` more server frames.
+- ``("recv_action", n, timeout_s)``: require finite DROID action chunks.
 - ``("sleep", seconds)``
 - ``("wait_close", timeout_s)``: wait for the server to close the socket.
 - ``("abort",)``: drop the TCP connection without a close handshake.
@@ -76,6 +77,7 @@ def infer(
 
 
 RECV = ("recv", 1, INFER_TIMEOUT)
+ACTION = ("recv_action", 1, INFER_TIMEOUT)
 RESET = ("bin", pack({"endpoint": "reset"}))
 
 
@@ -101,44 +103,44 @@ def build_scenarios(image_hw: tuple[int, int] = (540, 640)) -> list[Scenario]:
 
     scenarios = [
         Scenario("01_handshake", [[]]),
-        Scenario("02_infer_openpi_markers", [[inf(1), RECV]]),
-        Scenario("03_infer_legacy_markers", [[inf(1, legacy=True), RECV]]),
-        Scenario("04_infer_no_endpoint_key", [[inf(1, endpoint=None), RECV]]),
+        Scenario("02_infer_openpi_markers", [[inf(1), ACTION]]),
+        Scenario("03_infer_legacy_markers", [[inf(1, legacy=True), ACTION]]),
+        Scenario("04_infer_no_endpoint_key", [[inf(1, endpoint=None), ACTION]]),
         Scenario("05_reset", [[RESET, RECV]]),
         Scenario(
             "06_session_sequence",
             [
                 [
                     inf(1, session_id="a"),
-                    RECV,
+                    ACTION,
                     inf(2, session_id="a"),
-                    RECV,
+                    ACTION,
                     inf(1, session_id="b"),
-                    RECV,
+                    ACTION,
                     inf(2, session_id="a"),
-                    RECV,
+                    ACTION,
                     RESET,
                     RECV,
                     inf(1, session_id="a"),
-                    RECV,
+                    ACTION,
                     inf(2),
-                    RECV,
+                    ACTION,
                 ]
             ],
         ),
         Scenario(
-            "07_same_seed_repeat", [[inf(5, seed=99), RECV, inf(5, seed=99), RECV]]
+            "07_same_seed_repeat", [[inf(5, seed=99), ACTION, inf(5, seed=99), ACTION]]
         ),
         Scenario(
-            "08_unseeded_shape_only", [[inf(5, seed=None), RECV]], tags={"unseeded"}
+            "08_unseeded_shape_only", [[inf(5, seed=None), ACTION]], tags={"unseeded"}
         ),
         Scenario(
             "09_num_samples_rejected",
-            [[inf(1, extra={"sampling_params": {"n": 2}}), RECV, inf(1), RECV]],
+            [[inf(1, extra={"sampling_params": {"n": 2}}), RECV, inf(1), ACTION]],
         ),
         Scenario(
             "10_num_inference_steps",
-            [[inf(1, extra={"sampling_params": {"num_inference_steps": 2}}), RECV]],
+            [[inf(1, extra={"sampling_params": {"num_inference_steps": 2}}), ACTION]],
         ),
         Scenario(
             "11_invalid_payloads",
@@ -153,7 +155,7 @@ def build_scenarios(image_hw: tuple[int, int] = (540, 640)) -> list[Scenario]:
                     ("bin", pack(complex_obs)),
                     RECV,
                     inf(1),
-                    RECV,
+                    ACTION,
                 ]
             ],
         ),
@@ -166,7 +168,7 @@ def build_scenarios(image_hw: tuple[int, int] = (540, 640)) -> list[Scenario]:
                     ("bin", pack({"endpoint": "infer"})),
                     RECV,
                     inf(1),
-                    RECV,
+                    ACTION,
                 ]
             ],
         ),
@@ -178,26 +180,26 @@ def build_scenarios(image_hw: tuple[int, int] = (540, 640)) -> list[Scenario]:
                     ("text", "hello"),
                     ("sleep", 1.0),
                     inf(1),
-                    RECV,
+                    ACTION,
                 ]
             ],
         ),
         Scenario(
             "14_unknown_endpoint_is_infer",
-            [[inf(1, endpoint="something-else"), RECV]],
+            [[inf(1, endpoint="something-else"), ACTION]],
         ),
         Scenario(
             "15_abort_mid_infer_then_reconnect",
-            [[inf(1), ("sleep", 0.05), ("abort",)], [("sleep", 3.0), inf(2), RECV]],
+            [[inf(1), ("sleep", 0.05), ("abort",)], [("sleep", 3.0), inf(2), ACTION]],
         ),
         Scenario(
             "16_four_concurrent_sessions",
             [
                 [
                     inf(10 + i, session_id=f"robot-{i}", seed=100 + i),
-                    RECV,
+                    ACTION,
                     inf(20 + i, session_id=f"robot-{i}", seed=200 + i),
-                    RECV,
+                    ACTION,
                 ]
                 for i in range(4)
             ],
@@ -210,7 +212,7 @@ def build_scenarios(image_hw: tuple[int, int] = (540, 640)) -> list[Scenario]:
                     inf(1, seed=1),
                     inf(2, seed=2),
                     inf(3, seed=3),
-                    ("recv", 3, 3 * INFER_TIMEOUT),
+                    ("recv_action", 3, 3 * INFER_TIMEOUT),
                 ]
             ],
         ),
@@ -226,12 +228,14 @@ def build_scenarios(image_hw: tuple[int, int] = (540, 640)) -> list[Scenario]:
             ],
             notes="payload over the 64 MiB OpenPI limit",
             slow=True,
+            tags={"expect_close"},
         ),
         Scenario(
             "19_idle_close",
-            [[inf(1), RECV, ("wait_close", 45.0)]],
+            [[inf(1), ACTION, ("wait_close", 45.0)]],
             notes="server closes an idle connection (default 30 s)",
             slow=True,
+            tags={"expect_close"},
         ),
     ]
     return scenarios

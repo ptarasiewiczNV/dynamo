@@ -30,7 +30,7 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from .scenarios import Scenario, build_scenarios
-from .wire import unpack
+from .wire import droid_actions, unpack
 
 HANDSHAKE_TIMEOUT = 30.0
 
@@ -105,11 +105,13 @@ async def run_connection(url: str, steps: list[tuple]) -> list[Frame]:
                     )
                     return frames
                 sent_at = time.perf_counter()
-            elif op == "recv":
+            elif op in {"recv", "recv_action"}:
                 for _ in range(step[1]):
                     frame = await _recv_frame(ws, step[2], sent_at)
+                    if op == "recv_action":
+                        frame = _validate_droid_chunk(frame)
                     frames.append(frame)
-                    if frame.kind in ("close", "timeout"):
+                    if frame.kind in ("close", "timeout", "invalid_action"):
                         return frames
             elif op == "sleep":
                 await asyncio.sleep(step[1])
@@ -131,6 +133,16 @@ async def run_connection(url: str, steps: list[tuple]) -> list[Frame]:
         except Exception:  # noqa: BLE001
             pass
     return frames
+
+
+def _validate_droid_chunk(frame: Frame) -> Frame:
+    if frame.kind == "binary":
+        try:
+            droid_actions(unpack(frame.data))
+        except (ValueError, KeyError, TypeError) as exc:
+            return Frame("invalid_action", reason=str(exc), latency_s=frame.latency_s)
+        return frame
+    return Frame("invalid_action", reason=describe(frame), latency_s=frame.latency_s)
 
 
 async def run_scenario(url: str, scenario: Scenario) -> list[list[Frame]]:
@@ -244,6 +256,24 @@ def diff_scenario(
                 )
             )
         for idx, (x, y) in enumerate(zip(fa, fb)):
+            # Matching transport failures are not evidence of protocol parity.
+            invalid = {"connect_error", "timeout", "invalid_action"}
+            if (
+                x.kind in invalid
+                or y.kind in invalid
+                or (idx == 0 and (x.kind != "binary" or y.kind != "binary"))
+                or ("close" in (x.kind, y.kind) and "expect_close" not in scenario.tags)
+            ):
+                out.append(
+                    Mismatch(
+                        scenario.name,
+                        conn,
+                        idx,
+                        "invalid_reply",
+                        {"a": describe(x), "b": describe(y)},
+                    )
+                )
+                continue
             if x.kind != y.kind:
                 out.append(
                     Mismatch(
@@ -356,6 +386,8 @@ async def amain(args: argparse.Namespace) -> int:
         ]
     if args.skip_slow:
         scenarios = [s for s in scenarios if not s.slow]
+    if not scenarios:
+        raise ValueError("No OpenPI scenarios matched the requested filters")
 
     all_mismatches: list[Mismatch] = []
     report: list[dict[str, Any]] = []

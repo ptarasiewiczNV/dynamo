@@ -1,0 +1,51 @@
+{
+  "task": "robosuite/Lift",
+  "endpoint": "ws://127.0.0.1:18737/v1/realtime/robot/openpi?model=diagnostic-joint-hold",
+  "seed": 0,
+  "replan": 32,
+  "step_limit": 96,
+  "steps": 96,
+  "success": false,
+  "max_cube_rise_m": 0.0,
+  "max_joint_displacement_rad": 5.643164158186664e-09,
+  "metadata": {
+    "image_resolution": [
+      540,
+      640
+    ],
+    "action_space": "joint_position",
+    "needs_session_id": true
+  },
+  "chunks": [
+    {
+      "at_step": 0,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 0.013518604915589094,
+      "image_sha256": "926628999905b9b0f76d1f2b1dd9958d12582d55575b5bf46aef506e9fc54102",
+      "action_sha256": "0fb04a8db5bfd5fc7f319b3fe3a7f4602e75f06bdf87b8ebd6d83f28fef6dc9e"
+    },
+    {
+      "at_step": 32,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 0.01245642127469182,
+      "image_sha256": "9dee730c2e96448b2c46f97abc17fc20440b4b3fe14c82ffedc70eb09a352849",
+      "action_sha256": "280f501069f36c4318ff0737863418f38accd02cb3fe4495cce18d67588d8dcf"
+    },
+    {
+      "at_step": 64,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 0.012272750027477741,
+      "image_sha256": "5de7b6c8d0ed9b333e905919e1810ed5208b249c32e5929e507b16fbe98c7957",
+      "action_sha256": "8e66739510e4918e39299fc53e21a3b040a70886154a37e351b7540865f1f388"
+    }
+  ]
+}

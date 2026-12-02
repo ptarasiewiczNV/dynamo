@@ -1,0 +1,124 @@
+{
+  "task": "robosuite/Lift",
+  "endpoint": "ws://127.0.0.1:18737/v1/realtime/robot/openpi?model=nvidia%2FCosmos3-Nano-Policy-DROID",
+  "seed": 2,
+  "replan": 32,
+  "step_limit": 300,
+  "steps": 300,
+  "success": false,
+  "max_cube_rise_m": 0.0,
+  "max_joint_displacement_rad": 1.8580113888444791,
+  "metadata": {
+    "image_resolution": [
+      540,
+      640
+    ],
+    "n_external_cameras": 2,
+    "needs_wrist_camera": true,
+    "needs_stereo_camera": false,
+    "needs_session_id": true,
+    "action_space": "joint_position"
+  },
+  "chunks": [
+    {
+      "at_step": 0,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.09993487643078,
+      "image_sha256": "26e76eb732a1ed7f79fd43c582f87135831cd91be364819b742e0aed62bb187c",
+      "action_sha256": "5d16c74bc26fa8f10a67720aaa77a252a05be6709135d2fe96d8861eff3024e8"
+    },
+    {
+      "at_step": 32,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.108938083052635,
+      "image_sha256": "1955adb52557088061753009e0dd73dc250767401d4772a47caecc4a254547b3",
+      "action_sha256": "658d6a575d93820ea60825ca23e6cf3ed526d0b3a324addbafd9bad2a7113bd9"
+    },
+    {
+      "at_step": 64,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.1114399349316955,
+      "image_sha256": "215c705fbbb15830d41a294472d725f1fa5e455c1219d02cffc87c038401b0e8",
+      "action_sha256": "82989a4cd5ce9c43c99a8f5087165b04485d0251353a12685c17183662ee8fba"
+    },
+    {
+      "at_step": 96,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.111210873816162,
+      "image_sha256": "df77614c1b078cb9354177e7fab52b1b15c58f7ebaa02e3a9c5298171ff24646",
+      "action_sha256": "6ad1b18a7a2cf717fc6a70c19c6bf1574f2bc99a13047b58ea0647650bf0d2e7"
+    },
+    {
+      "at_step": 128,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.117063567042351,
+      "image_sha256": "add0e072762ee72d183459a504053d41c476db5e71b16c833aae291a14b3c6a9",
+      "action_sha256": "5f478cfe560257fb855c771f01f9bb19cf04087eb059615f57db7dbf2b351df4"
+    },
+    {
+      "at_step": 160,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.121611945331097,
+      "image_sha256": "a234465861c35104b7d357aa84dcfe529aaf8b77aa4ac4a91fd1969573e6532f",
+      "action_sha256": "fd5ee39491453f6c946198dea138c0985aace797487700f60384c7f9ffb18ce8"
+    },
+    {
+      "at_step": 192,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.125668243039399,
+      "image_sha256": "784f868ed01458435f999924417ceabe0a94a0aca6c64b4dc1eadb82715456f6",
+      "action_sha256": "f58578855ae489641ce8eadc0aaa808ff3b777d0d6902ea9aa453ae8f7f8e6c2"
+    },
+    {
+      "at_step": 224,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.123997437302023,
+      "image_sha256": "a4cf0e1d389022a496ff02e3927f8a2b564817e7f5d63ac6314fe67105218429",
+      "action_sha256": "9cf18eb8975237d10bee00c07ba8055f00b73b2be8d2526f7fc7444c21685025"
+    },
+    {
+      "at_step": 256,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.123508279211819,
+      "image_sha256": "56979e36cafa25669f2ce8e8054a1a13fa0ed9c8bd8581c300b2e7dc56fb9934",
+      "action_sha256": "0bec7430e9a0b076d75c446f3acbf3207475267425b66e2c0646aab7a6bd4cfe"
+    },
+    {
+      "at_step": 288,
+      "shape": [
+        32,
+        8
+      ],
+      "latency_s": 4.127976635005325,
+      "image_sha256": "5c57c4f2a618b4dd6fdf249855e0eeaecde0ed759adb2db0305f3b4b35702803",
+      "action_sha256": "3d5682adb7f78924ac73c01324cb3a8d32721a4bf39fe0e5a57fa852b055a16d"
+    }
+  ]
+}

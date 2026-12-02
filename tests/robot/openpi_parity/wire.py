@@ -77,3 +77,23 @@ def _dec(obj: Any) -> Any:
 
 def unpack(data: bytes) -> Any:
     return _dec(msgspec.msgpack.decode(data))
+
+
+def droid_actions(reply: Any) -> np.ndarray:
+    """Extract joint targets and gripper commands from a DROID policy reply."""
+    if isinstance(reply, dict):
+        if reply.get("type") == "error":
+            raise ValueError(f"OpenPI policy error: {reply.get('message')}")
+        reply = reply.get("actions", reply.get("action"))
+    if not (
+        isinstance(reply, np.ndarray)
+        and reply.dtype.kind == "f"
+        and reply.ndim == 2
+        and reply.shape[0] > 0
+        and reply.shape[1] == 8
+        and np.isfinite(reply).all()
+    ):
+        raise ValueError(
+            "Expected a finite floating-point DROID [horizon, 8] action chunk"
+        )
+    return reply
