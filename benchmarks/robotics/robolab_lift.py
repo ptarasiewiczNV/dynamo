@@ -42,12 +42,13 @@ def observation(env, obs):
     }
 
 
-def rollout(env, client, steps):
+def rollout(env, client, steps, *, episode=0, start_barrier=None):
     metadata = client.client.server_metadata
-    if metadata.get("action_space") != "joint_position":
+    # Native Cosmos sends {}. Omni advertises its action space explicitly.
+    if metadata and metadata.get("action_space") != "joint_position":
         raise ValueError(f"Expected a joint-position DROID policy, got {metadata}")
     instruction = "Pick up the cube."
-    client.prepare_episode(0, instruction)
+    client.prepare_episode(episode, instruction)
     obs = env.reset()
     initial_height = float(obs["cube_pos"][2])
     initial_joints = env.robots[0].get_robot_joint_positions().copy()
@@ -56,6 +57,10 @@ def rollout(env, client, steps):
     chunks = []
     for step in range(steps):
         raw = observation(env, obs)
+        if step == 0:
+            if start_barrier is not None:
+                start_barrier.wait()
+            started = time.monotonic()
         start = time.monotonic()
         action = client.infer(raw, instruction, env_id=0)["action"]
         latency = time.monotonic() - start
@@ -71,6 +76,7 @@ def rollout(env, client, steps):
                         chunk.tobytes()
                     ).hexdigest(),
                     "client_infer_s": latency,
+                    "start_s": start,
                 }
             )
         obs, reward, done, _ = step_droid(env, action)
@@ -84,6 +90,9 @@ def rollout(env, client, steps):
         "robosuite_version": robosuite.__version__,
         "metadata": metadata,
         "steps": step + 1,
+        "start_s": started,
+        "end_s": time.monotonic(),
+        "open_loop_horizon": client.open_loop_horizon,
         "success": bool(reward > 0),
         "max_cube_rise_m": max_height - initial_height,
         "max_joint_displacement_rad": max_joint_change,

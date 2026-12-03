@@ -55,7 +55,7 @@ def observation(env, obs):
     }
 
 
-def make_lift(seed, steps):
+def make_lift(seed, steps, control_hz=15):
     config = load_composite_controller_config(robot="Panda")
     arm = load_part_controller_config(default_controller="JOINT_POSITION")
     arm.update(input_type="absolute", gripper={"type": "GRIP"})
@@ -65,7 +65,7 @@ def make_lift(seed, steps):
         "Lift",
         robots="Panda",
         controller_configs=config,
-        control_freq=15,
+        control_freq=control_hz,
         has_renderer=False,
         has_offscreen_renderer=True,
         use_camera_obs=False,
