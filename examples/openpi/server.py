@@ -15,6 +15,9 @@ class DemoPolicy(BasePolicy):
         state = np.asarray(obs["observation/state"], dtype=np.float32)
         return {"actions": state[:7].reshape(1, 7)}
 
+    def infer_batch(self, observations: list[dict]) -> list[dict]:
+        return [self.infer(obs) for obs in observations]
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

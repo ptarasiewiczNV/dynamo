@@ -905,6 +905,14 @@ OpenPI uses WebSockets and routes each client session to one policy replica.
   Environment variable: `DYN_DIRECT_BACKEND`
 </ParamField>
 
+<ParamField path="--openpi-max-batch-size" type="integer" default="1">
+  In OpenPI direct mode, values above 1 combine observations from clients assigned to
+  the same replica. Each replica has a separate batch queue and shared WebSocket. Use
+  a stateless policy with batched inference support.
+
+  Environment variable: `DYN_OPENPI_MAX_BATCH_SIZE`
+</ParamField>
+
 <ParamField path="--engine-url" type="string" default="[]">
   For SGLang, supply the gRPC endpoint, as `host:port`, `http://host:port`, or `grpc://host:port`. Repeat the
   option to list several engines. List one URL per SGLang node: each of a data-parallel node's
