@@ -73,7 +73,7 @@ uv run --project ../openpi --no-sync python examples/openpi/client.py \
 The CPU policy produces the following output.
 
 ```text
-Server metadata: {'policy': 'demo', 'action_dim': 7}
+Environment 0, server metadata: {'policy': 'demo', 'action_dim': 7}
 Actions (1, 7) float32
 [0.  0.1 0.2 0.3 0.4 0.5 0.6]
 ```
@@ -81,3 +81,55 @@ Actions (1, 7) float32
 The frontend accepts client messages up to 16 MiB. Repeat `--engine-url` to
 serve replicas of the same policy. Dynamo selects one replica per client session.
 An offline URL stays in the pool. Sessions that select it close with code 1011.
+
+## Batch observations from independent environments
+
+Use a stateless policy that implements `infer_batch` and a server that accepts
+a MessagePack list of observations and returns one result per item in order.
+The CPU example includes this method. For the batch-capable server, fetch
+[OpenPI PR 1103](https://github.com/Physical-Intelligence/openpi/pull/1103)
+after cloning OpenPI. Use this checkout in place of the stock revision in the
+setup commands, then install the dependencies and start the policy.
+
+```bash
+git -C ../openpi fetch origin refs/pull/1103/head
+git -C ../openpi checkout e61579d2714cba485a45783521646ee5704db925
+```
+
+Start the policy, then add `--openpi-max-batch-size 4` to the Dynamo command.
+Run the client with four independent connections.
+
+```bash
+uv run --project ../openpi --no-sync python examples/openpi/client.py --envs 4
+```
+
+Each environment sends one observation dictionary and receives its own action
+chunk. The CPU policy echoes a different state for each environment. Dynamo
+shares the policy metadata and one upstream WebSocket across clients assigned
+to the same replica. Each configured replica batches independently.
+It collects observations for up to 1 ms from the first queued request and sends
+a list even for a single observation. It dispatches as soon as it reaches the
+requested count or accumulates 16 MiB of observations. Queueing behind an
+active inference adds to the collection time.
+
+An upstream protocol error, disconnect, or 60-second inference timeout closes
+the sessions sharing that socket with code 1011. A new connection fetches fresh
+metadata. Keep the default size of 1 for policies that maintain per-session
+state or accept only individual observations.
+
+### Measure concurrent RoboLab clients
+
+With [RoboLab](https://github.com/NVLabs/RoboLab/tree/dc3383888b7279b4256312268a35a5f9046c44d3)
+on the Python path, run synchronized waves of synthetic LIBERO observations. The
+driver opens one RoboLab WebSocket transport per environment. It checks every
+action chunk and reports observations per second and p50/p95 client round-trip
+latency after warmup. The CPU demo also checks the returned state for each client.
+
+```bash
+PYTHONPATH=../RoboLab python examples/openpi/robolab_load.py --envs 4 --rounds 20
+```
+
+Compare runs at the same concurrency with the frontend's maximum batch size
+set to 1 and 4. In a simulator evaluation, issue inference calls concurrently
+from independent clients. RoboLab's default Pi0-family evaluation loops over
+environment IDs serially on one client.

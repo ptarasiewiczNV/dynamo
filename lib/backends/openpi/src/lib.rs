@@ -3,9 +3,11 @@
 
 //! Direct WebSocket transport for OpenPI action policies.
 
+mod batch;
 mod engine;
 
 use std::collections::HashMap;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
@@ -57,6 +59,7 @@ pub async fn serve_direct(
     namespace: String,
     model_name: &str,
     urls: Vec<String>,
+    max_batch_size: NonZeroU16,
 ) -> anyhow::Result<()> {
     ensure!(
         drt.discovery_is_process_local(),
@@ -84,7 +87,7 @@ pub async fn serve_direct(
         );
         // URL paths (including trailing slashes) and queries select the policy route.
         let id = dynamo_runtime::discovery::hash_pod_name(url.as_str());
-        let engine = DirectOpenPiEngine::new(&url)?;
+        let engine = DirectOpenPiEngine::new(&url, max_batch_size)?;
         ensure!(
             engines.insert(id, engine).is_none(),
             "OpenPI engine URL is listed twice"

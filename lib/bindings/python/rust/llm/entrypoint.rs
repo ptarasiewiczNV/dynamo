@@ -549,6 +549,7 @@ pub(crate) struct EntrypointArgs {
 /// Engines the frontend dials directly over their native API (`--direct`).
 #[derive(Clone, Debug)]
 struct DirectEngines {
+    openpi_max_batch_size: std::num::NonZeroU16,
     backend: String,
     urls: Vec<String>,
 }
@@ -557,7 +558,7 @@ struct DirectEngines {
 impl EntrypointArgs {
     #[allow(clippy::too_many_arguments)]
     #[new]
-    #[pyo3(signature = (engine_type, model_path=None, model_name=None, endpoint_id=None, template_file=None, router_config=None, kv_cache_block_size=None, http_host=None, http_port=None, http_metrics_port=None, tls_cert_path=None, tls_key_path=None, extra_engine_args=None, mocker_engine_args=None, runtime_config=None, namespace=None, namespace_prefix=None, is_prefill=false, is_decode=false, migration_limit=0, migration_max_seq_len=None, chat_engine_factory=None, ais_perf_config=None, *, tls_client_ca_cert_path=None, metrics_prefix=None, enable_anthropic_api=None, enable_systemone_api=None, strip_anthropic_preamble=None, enable_streaming_tool_dispatch=None, enable_streaming_reasoning_dispatch=None, reasoning_field_name=None, tokenizer_backend=None, tokenizer_fallback=None, batch_gateway_url=None, reject_media=None, reject_media_status_code=None, default_chat_template_kwargs=None, direct_backend=None, engine_urls=None))]
+    #[pyo3(signature = (engine_type, model_path=None, model_name=None, endpoint_id=None, template_file=None, router_config=None, kv_cache_block_size=None, http_host=None, http_port=None, http_metrics_port=None, tls_cert_path=None, tls_key_path=None, extra_engine_args=None, mocker_engine_args=None, runtime_config=None, namespace=None, namespace_prefix=None, is_prefill=false, is_decode=false, migration_limit=0, migration_max_seq_len=None, chat_engine_factory=None, ais_perf_config=None, *, tls_client_ca_cert_path=None, metrics_prefix=None, enable_anthropic_api=None, enable_systemone_api=None, strip_anthropic_preamble=None, enable_streaming_tool_dispatch=None, enable_streaming_reasoning_dispatch=None, reasoning_field_name=None, tokenizer_backend=None, tokenizer_fallback=None, batch_gateway_url=None, reject_media=None, reject_media_status_code=None, default_chat_template_kwargs=None, direct_backend=None, engine_urls=None, openpi_max_batch_size=1))]
     pub fn new(
         py: Python<'_>,
         engine_type: EngineType,
@@ -599,6 +600,7 @@ impl EntrypointArgs {
         default_chat_template_kwargs: Option<&Bound<'_, PyAny>>,
         direct_backend: Option<String>,
         engine_urls: Option<Vec<String>>,
+        openpi_max_batch_size: u16,
     ) -> PyResult<Self> {
         let endpoint_id_obj: Option<EndpointId> = endpoint_id.as_deref().map(EndpointId::from);
         if (tls_cert_path.is_some() && tls_key_path.is_none())
@@ -691,6 +693,13 @@ impl EntrypointArgs {
             );
         }
 
+        let openpi_max_batch_size = std::num::NonZeroU16::new(openpi_max_batch_size)
+            .ok_or_else(|| PyValueError::new_err("--openpi-max-batch-size must be positive"))?;
+        if openpi_max_batch_size.get() > 1 && direct_backend.as_deref() != Some("openpi") {
+            return Err(PyValueError::new_err(
+                "--openpi-max-batch-size requires --direct --direct-backend openpi",
+            ));
+        }
         Ok(EntrypointArgs {
             engine_type,
             model_path,
@@ -723,6 +732,7 @@ impl EntrypointArgs {
             chat_engine_factory,
             ais_perf_config,
             direct: direct_backend.map(|backend| DirectEngines {
+                openpi_max_batch_size,
                 backend,
                 urls: engine_urls.unwrap_or_default(),
             }),
@@ -890,7 +900,16 @@ async fn serve_direct_engines(
             let factory = dynamo_sglang::direct::direct_engine_factory(options);
             dynamo_backend_common::direct::serve_direct_engines(drt, specs, factory).await?;
         }
-        "openpi" => dynamo_openpi::serve_direct(drt, namespace, model_name, direct.urls).await?,
+        "openpi" => {
+            dynamo_openpi::serve_direct(
+                drt,
+                namespace,
+                model_name,
+                direct.urls,
+                direct.openpi_max_batch_size,
+            )
+            .await?
+        }
         other => anyhow::bail!("unsupported --direct-backend {other}; expected sglang or openpi"),
     }
     Ok(())

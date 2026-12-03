@@ -3178,6 +3178,7 @@ class EntrypointArgs:
         default_chat_template_kwargs: Optional[Mapping[str, Any]] = None,
         direct_backend: Optional[str] = None,
         engine_urls: Optional[List[str]] = None,
+        openpi_max_batch_size: int = 1,
     ) -> None:
         """
         Create EntrypointArgs.
@@ -3226,6 +3227,7 @@ class EntrypointArgs:
                 engines listed in engine_urls instead of discovered workers
             engine_urls: Native engine endpoints in --direct mode; each SGLang engine
                 reports its own role
+            openpi_max_batch_size: Maximum observations to combine per OpenPI replica.
         """
         ...
 

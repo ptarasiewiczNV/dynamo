@@ -242,6 +242,7 @@ class FrontendConfig(RouterConfigBase, KvRouterConfigBase, AisPerfConfigBase):
     request_plane: str
     direct: bool
     direct_backend: str
+    openpi_max_batch_size: int = 1
     engine_urls: list[str]
     response_plane: Optional[str] = None
     event_plane: Optional[str] = None
@@ -338,6 +339,14 @@ class FrontendConfig(RouterConfigBase, KvRouterConfigBase, AisPerfConfigBase):
         if self.migration_limit < 0 or self.migration_limit > _U32_MAX:
             raise ValueError(
                 f"--migration-limit must be between 0 and {_U32_MAX} (0=disabled)"
+            )
+        if not 1 <= self.openpi_max_batch_size <= 65535:
+            raise ValueError("--openpi-max-batch-size must be between 1 and 65535")
+        if self.openpi_max_batch_size > 1 and not (
+            self.direct and self.direct_backend == "openpi"
+        ):
+            raise ValueError(
+                "--openpi-max-batch-size requires --direct --direct-backend openpi"
             )
         if self.direct:
             if not self.engine_urls:
@@ -809,6 +818,16 @@ class FrontendArgGroup(ArgGroup):
                 "Dial the native endpoints listed with --engine-url. Direct mode uses "
                 "in-process discovery and overrides --discovery-backend. Set --direct explicitly when using DYN_ENGINE_URLS."
             ),
+            env=self.env,
+        )
+        add_argument(
+            g,
+            flag_name="--openpi-max-batch-size",
+            env_var="DYN_OPENPI_MAX_BATCH_SIZE",
+            default=1,
+            arg_type=int,
+            help="Maximum observations per direct OpenPI request. Values above 1 "
+            "share a WebSocket and require a policy with infer_batch support.",
             env=self.env,
         )
         add_argument(

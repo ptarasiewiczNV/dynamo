@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! One upstream policy WebSocket per frontend action stream.
+//! WebSocket transport for a directly connected OpenPI policy.
 
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,16 +21,22 @@ use tokio_rustls::rustls;
 use tokio_tungstenite::{Connector, connect_async_tls_with_config, tungstenite::Message};
 use url::Url;
 
+use super::batch::Batcher;
+
 const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(super) type PolicySocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 pub(crate) struct DirectOpenPiEngine {
+    batcher: Option<Batcher>,
     url: Url,
     connector: Connector,
 }
 
 impl DirectOpenPiEngine {
-    pub(crate) fn new(url: &Url) -> anyhow::Result<Self> {
+    pub(crate) fn new(url: &Url, max_batch_size: NonZeroU16) -> anyhow::Result<Self> {
         let connector = match url.scheme() {
             "ws" => Connector::Plain,
             "wss" => {
@@ -47,22 +54,13 @@ impl DirectOpenPiEngine {
             _ => anyhow::bail!("OpenPI engine requires a ws:// or wss:// URL"),
         };
         Ok(Self {
+            batcher: (max_batch_size.get() > 1).then(|| Batcher::new(max_batch_size)),
             url: url.clone(),
             connector,
         })
     }
-}
 
-#[async_trait]
-impl AsyncEngine<ManyIn<ActionFrame>, ManyOut<Annotated<ActionFrame>>, anyhow::Error>
-    for DirectOpenPiEngine
-{
-    async fn generate(
-        &self,
-        input: ManyIn<ActionFrame>,
-    ) -> anyhow::Result<ManyOut<Annotated<ActionFrame>>> {
-        let (requests, context) = input.into_parts();
-        let mut requests = requests.take().context("missing OpenPI request stream")?;
+    async fn connect(&self) -> anyhow::Result<PolicySocket> {
         let (socket, _) = timeout(
             Duration::from_secs(5),
             connect_async_tls_with_config(
@@ -74,6 +72,24 @@ impl AsyncEngine<ManyIn<ActionFrame>, ManyOut<Annotated<ActionFrame>>, anyhow::E
         )
         .await
         .context("OpenPI engine handshake timed out")??;
+        Ok(socket)
+    }
+}
+
+#[async_trait]
+impl AsyncEngine<ManyIn<ActionFrame>, ManyOut<Annotated<ActionFrame>>, anyhow::Error>
+    for DirectOpenPiEngine
+{
+    async fn generate(
+        &self,
+        input: ManyIn<ActionFrame>,
+    ) -> anyhow::Result<ManyOut<Annotated<ActionFrame>>> {
+        if let Some(batcher) = &self.batcher {
+            return batcher.connect(self.connect()).await?.session(input);
+        }
+        let (requests, context) = input.into_parts();
+        let mut requests = requests.take().context("missing OpenPI request stream")?;
+        let socket = self.connect().await?;
         let (mut sink, mut source) = socket.split();
         let context = context.context();
         let writer_context = context.clone();

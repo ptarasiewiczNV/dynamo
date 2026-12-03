@@ -552,6 +552,8 @@ async def async_main():
     if config.direct:
         kwargs["direct_backend"] = config.direct_backend
         kwargs["engine_urls"] = config.engine_urls
+        if config.openpi_max_batch_size > 1:
+            kwargs["openpi_max_batch_size"] = config.openpi_max_batch_size
 
     e = EntrypointArgs(EngineType.Dynamic, **kwargs)
     engine = await make_engine(runtime, e)
