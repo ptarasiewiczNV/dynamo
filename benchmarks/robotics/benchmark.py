@@ -15,8 +15,7 @@ from uuid import uuid4
 import numpy as np
 from policies.cosmos3.client import Cosmos3Client
 
-from benchmarks.robotics.robolab_lift import rollout
-from benchmarks.robotics.robosuite_lift import make_lift
+from benchmarks.robotics.panda_lift import make_lift, rollout
 
 
 def worker(args, index, session, barrier, directory):

@@ -24,17 +24,19 @@ client=${CLIENT_VENV:-$cache/client}
 robolab_rev=dc3383888b7279b4256312268a35a5f9046c44d3
 cosmos_rev=ef8a399c48c2e04d070e23d62c1287bfaa4b677b
 
-if [[ ! -e $robolab ]]; then
-    git init -q "$robolab"
-    git -C "$robolab" fetch --depth 1 https://github.com/NVlabs/RoboLab.git "$robolab_rev"
-    GIT_LFS_SKIP_SMUDGE=1 git -C "$robolab" checkout -q --detach FETCH_HEAD
+if [[ -z ${ROBOLAB_DIR:-} || ! -e $robolab ]]; then
+    [[ -d $robolab/.git ]] || git init -q "$robolab"
+    if ! git -C "$robolab" rev-parse --verify HEAD >/dev/null 2>&1; then
+        git -C "$robolab" fetch --depth 1 https://github.com/NVlabs/RoboLab.git "$robolab_rev"
+        GIT_LFS_SKIP_SMUDGE=1 git -C "$robolab" checkout -q --detach FETCH_HEAD
+    fi
 fi
 export ROBOLAB_REVISION
 ROBOLAB_REVISION=$(git -C "$robolab" rev-parse HEAD)
 [[ $ROBOLAB_REVISION == "$robolab_rev" ]] || { echo "Expected RoboLab $robolab_rev in $robolab" >&2; exit 1; }
 [[ -x $client/bin/python ]] || uv venv --python 3.12 "$client"
 uv pip install --python "$client/bin/python" robosuite==1.5.2 mujoco==3.3.7 numpy==1.26.4 \
-    openpi-client==0.1.2 websockets==17.4 msgpack==1.2.4 pillow==13.0.0
+    websockets==17.4 msgpack==1.2.4 pillow==13.0.0
 uv pip install --python "$client/bin/python" 'torch==2.7.0+cpu' --index-url https://download.pytorch.org/whl/cpu
 export PYTHONPATH="$robolab${PYTHONPATH:+:$PYTHONPATH}" OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
 export MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=${RENDER_GPU:-0}
@@ -65,7 +67,7 @@ if [[ -z ${BENCH_ENDPOINT:-} ]]; then
         FRONTEND_RUNTIME="PR-19998 wheel $(sha256sum "$PR_RUNTIME" | cut -d' ' -f1)"
     fi
     if ! docker image inspect "$COSMOS_IMAGE" >/dev/null 2>&1; then
-        docker build --build-arg INSTALL_APEX=0 --build-arg "SOURCE_COMMIT=$cosmos_rev" \
+        docker build --build-arg INSTALL_APEX=0 \
             -t "$COSMOS_IMAGE" "https://github.com/NVIDIA/cosmos-framework.git#$cosmos_rev"
     fi
     compose=(docker compose -f benchmarks/robotics/compose.yaml -p "edge-bench-$$")
