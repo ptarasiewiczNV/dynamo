@@ -1,0 +1,33 @@
+{
+  "reference": "lift-capture-seed0.json",
+  "endpoint": "ws://127.0.0.1:18740/v1/realtime/robot/openpi",
+  "metadata": {
+    "image_resolution": [
+      540,
+      640
+    ],
+    "n_external_cameras": 2,
+    "needs_wrist_camera": true,
+    "needs_stereo_camera": false,
+    "needs_session_id": true,
+    "action_space": "joint_position"
+  },
+  "exact": true,
+  "chunks": [
+    {
+      "at_step": 0,
+      "action_sha256": "e27ce2074b2238136d16e7f8b59a40a89205e5efbe3c586f3440fadf325caafe",
+      "match": true
+    },
+    {
+      "at_step": 32,
+      "action_sha256": "fee3e6a1eed644432f2fd078ae81ad2c7adf070648685b1803262b1481b4f903",
+      "match": true
+    },
+    {
+      "at_step": 64,
+      "action_sha256": "c2b8ee2898a7a290086a1f28f7a9d25bfb86f1c6297c44e6286738f23858ca77",
+      "match": true
+    }
+  ]
+}
