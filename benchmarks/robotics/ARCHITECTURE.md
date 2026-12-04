@@ -9,7 +9,7 @@ Observations travel left to right. Action chunks return along the same path. Sca
 | Process | Responsibility |
 |---|---|
 | Robot / simulator | Own the control clock. For real-time chunking (RTC), send the committed actions, their ticks and the remaining handoff budget. Apply a chunk only while its episode and ticks are current. |
-| Dynamo frontend | Route to a compatible replica by estimated finish time. Preserve affinity for models with episode state. Start with one outstanding replan per robot and bound buffered bytes in both directions. |
+| Dynamo frontend | Route to a compatible replica by estimated finish time. Send updates to the scheduler handling the active request. Preserve affinity for models with episode state. Cap incoming observation bytes and outgoing reply bytes per robot. |
 | Scheduler | Bound the queue by request count and bytes. Batch compatible observations by deadline. Only the endpoint adapter depends on Dynamo for discovery, transport and cancellation. |
 | Model runner | Prepare tensors and execute any model forward, enhanced with AITune. Own model state and any KV cache. RTC-capable policies condition on committed actions. |
 
@@ -21,6 +21,8 @@ Observations travel left to right. Action chunks return along the same path. Sca
 | Frontend ↔ scheduler | Use Dynamo request/response planes over TCP with MessagePack. Forward the observation bytes unchanged. The batching core reads the header with the request ID, byte count, compatibility key and remaining budget. |
 | Scheduler ↔ native runner | Define `ExecuteBatch` independently of transport. Send request IDs and inline observations or buffer descriptors. Return one chunk per ID plus timing. gRPC/Protobuf supplies typed calls, deadlines and cancellation. With ZeroMQ IPC, the adapter must implement those semantics. |
 | Scheduler ↔ existing runner | Keep the OpenPI WebSocket for OpenPI and compatible Cosmos servers. Send one observation per call. For engines such as vLLM-Omni that batch internally, cap submissions and let the engine form GPU batches. |
+
+**When a newer observation arrives.** For clients with request IDs and policies that can skip observations, allow one running prediction and one pending per robot. Replace a queued observation when the newer one is valid for the same episode and can still meet the handoff. Once a prediction starts, finish it by default. Keep the newest usable observation for the next run and recheck its action ticks before dispatch. Legacy clients keep one request/reply at a time.
 
 **Backpressure.** Return `busy` for a full queue or `deadline_exceeded` when the predicted wait, execution and return would miss handoff. Start with one native batch in flight. Release its slot on completion or confirmed abort.
 

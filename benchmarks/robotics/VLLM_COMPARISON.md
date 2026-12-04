@@ -27,7 +27,7 @@ sequenceDiagram
     participant S as Replica scheduler
     participant R as Native runner
     C->>F: Observation, episode, remaining handoff budget
-    F->>S: Submit if session has an in-flight slot
+    F->>S: Submit or update the pending observation
     alt Queue full or predicted handoff miss
         S-->>F: Busy or deadline exceeded
         F-->>C: Return status for this observation
@@ -42,10 +42,10 @@ sequenceDiagram
 
 | Owner | Proposed bound and overload behavior |
 |---|---|
-| Robot and frontend | Start with one outstanding replan per robot. The robot continues playing its committed actions. Bound image bytes and outbound buffering per connection so a slow client cannot hold a runner slot. The existing relay already uses a capacity-one input channel for transport flow control. Application admission also needs the robot's handoff budget. [Current relay](../../lib/frontend/llm/src/http/service/robot_openpi.rs) |
-| Replica scheduler | Own the native batching queue. Enforce request and byte limits at enqueue. Reserve capacity locally because two frontends can observe the same free slot. Before admission and dispatch, check queued work, residual running work, batch duration, and return allowance against handoff time. Drop expired work before GPU execution. |
-| Runner | Start with one batch in flight per native runner. Return capacity on completion or confirmed abort. If vLLM-Omni or another backend owns batching, submit individual requests subject to an in-flight cap and let its queue form batches. For opaque WebSocket servers, conservatively start with one outstanding call per runner. [vLLM-Omni policy interface](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/openpi_api/) |
-| Reply to the robot | Negotiate per-observation `busy` and `deadline_exceeded` statuses for RTC clients. A full replica can trigger a different placement only if affinity, request acceptance, and the remaining deadline allow it. Expire a missed observation and request a fresh one. On disconnect or reset, cancel queued work and discard late results from the old episode. |
+| Robot and frontend | The robot keeps executing committed actions. Route newer observations for its active request to the same scheduler. Bound image bytes and outbound buffering per connection so a slow client cannot hold a runner slot. The existing relay already uses a capacity-one input channel for transport flow control. Application admission also needs the robot's handoff budget. [Current relay](../../lib/frontend/llm/src/http/service/robot_openpi.rs) |
+| Replica scheduler | Own the native batching queue. Enforce request and byte limits at enqueue. Reserve capacity locally because two frontends can observe the same free slot. Before admission and dispatch, check queued work, residual running work, batch duration, and return allowance against handoff time. Keep at most one pending prediction per robot. If the policy allows skipping observations, replace queued work with a newer feasible observation from the same episode. Recheck the committed prefix and deadline before dispatch. |
+| Runner | Start with one batch in flight per native runner. Finish a running batch by default. Consider cancelling one member only if its result is obsolete, the runner can stop it independently and switching leaves time for a useful reply. Return capacity on completion or confirmed abort. If vLLM-Omni or another backend owns batching, submit individual requests subject to an in-flight cap and let its queue form batches. For opaque WebSocket servers, conservatively start with one outstanding call per runner. [vLLM-Omni policy interface](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/openpi_api/) |
+| Reply to the robot | Negotiate request IDs and per-observation `superseded`, `busy` and `deadline_exceeded` statuses for RTC clients. A replacement closes the old queued request as `superseded`. A full replica can trigger a different placement only if affinity, request acceptance, and the remaining deadline allow it. Expire a missed observation and request a fresh one. On disconnect or reset, cancel queued work and discard late results from the old episode. |
 
 For example, a robot with 100 ms before handoff needs 65 ms for a candidate batch and 15 ms for return and application. It has **20 ms left for all waiting**, including any batch already executing. If that batch has 30 ms left, the replica should decline immediately, even with zero requests in its waiting queue.
 
