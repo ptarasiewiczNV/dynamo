@@ -2,7 +2,7 @@
 
 Measure how many simulated Panda robots one Dynamo frontend and one Cosmos3 Edge-DROID policy server can serve within a control deadline. The benchmark reports action-chunk latency, throughput, deadline hits, and successful cube lifts at each concurrency level. [Measured A6000 results](results/edge-droid-a6000/README.md)
 
-For the architectural implications of these measurements, see [Robotics and physical AI serving in Dynamo](#robotics-and-physical-ai-serving-in-dynamo).
+[Proposed architecture and diagram](ARCHITECTURE.md) · [Serving research and measurements](#robotics-and-physical-ai-serving-in-dynamo)
 
 ## Architecture and request flow
 
@@ -177,20 +177,9 @@ In the reference π₀ implementation, images and language attend to one another
 
 Dynamo's Cosmos3 Nano Reasoner recipe illustrates the opposite case. It asks repeated questions about immutable videos. At concurrency 16, session affinity delivered 82% more requests/s than round robin in that benchmark by retaining useful video processing and prefix locality. An Edge-DROID worker receives fresh wrist-camera observations. Measure exact cross-tick hits and saved milliseconds before investing in distributed KV for that path. [Cosmos3 Reasoner routing results](../../recipes/cosmos3-nano-reasoner/perf/README.md)
 
-### Proposed Dynamo architecture
+### Scheduling considerations
 
-```mermaid
-flowchart LR
-    C["Cameras and robot state"] --> E["Robot executor<br/>capture time, buffer, execution cursor"]
-    E -->|"Observation, episode, remaining budget"| F["Dynamo frontend<br/>OpenPI session"]
-    F --> R["Admission and replica selection<br/>deadline, locality, predicted finish"]
-    R --> W["Policy worker<br/>compatible batches, inference, local state"]
-    W -->|"Chunk, observation ID, action timebase"| E
-    E --> L["Local controller<br/>timed execution and fallback"]
-    W -. "Queue time, batch cost, state residency" .-> R
-```
-
-Start with a logical scheduling layer. With one GPU, the deadline-aware queue belongs beside the model, where it can dispatch a batch immediately. With multiple workers or frontends, Dynamo can coordinate placement using worker feedback. When SGLang or vLLM-Omni already owns batch formation, pass it the available budget and assign intentional batching delay to one component. [SGLang action serving](https://github.com/sgl-project/sglang/pull/30633) · [vLLM-Omni policy contract](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/openpi_api/)
+See the [proposed architecture](ARCHITECTURE.md) for the four processes, runner interface, and RTC handoff.
 
 1. **Negotiate policy capabilities and timing.** At setup, advertise checkpoint and action-schema versions, control rate, horizon, supported batch shapes, RTC mode, and whether episode state travels in each request, can be rebuilt, or lives on one worker. Include episode epoch, sequence number, capture time, remaining usable actions, and response budget with each observation. Identify the observation and covered action indices in each response. Across clock domains, use synchronized timestamps with known uncertainty or explicit relative budgets with transport allowance. Legacy clients can use the existing opaque relay.
 2. **Select the replica by predicted finish time.** Round robin is a baseline for equivalent stateless replicas. For least-loaded routing, estimate queued GPU milliseconds and current non-preemptible work. Ten connected robots executing chunks may create less demand than one robot replanning rapidly. Use hard affinity for required worker-resident state and soft affinity for rebuildable context when the saved time exceeds the queue penalty. Account for network latency as well as worker time.
