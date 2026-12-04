@@ -1,6 +1,6 @@
 # Proposed robotics serving architecture
 
-![A robot or simulator connects to a Dynamo frontend, which routes to one of N replicas. Each replica contains one scheduler and one model runner.](robotics-serving.svg)
+![A robot or simulator connects directly to the Dynamo frontend over OpenPI WebSocket. An optional WIXL route over 5G reaches the same frontend through an edge adapter. Each of N policy replicas pairs one scheduler with one model runner.](robotics-serving.svg)
 
 The proposed frontend calls each scheduler directly over gRPC. The scheduler runs as a standalone service and scales with its dedicated model runner, which may span several GPUs. Today the OpenPI relay connects the frontend directly to the policy server. [Current relay](../../lib/backends/openpi/src/engine.rs)
 
