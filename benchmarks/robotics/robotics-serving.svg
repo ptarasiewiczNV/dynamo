@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="934" height="182" viewBox="0 0 934 182" role="img" aria-labelledby="title description">
   <title id="title">Proposed robotics serving architecture</title>
-  <desc id="description">A robot or simulator connects directly to the Dynamo frontend over OpenPI WebSocket. An optional route connects a robot over WIXL on 5G to an edge adapter, which passes observations to the same frontend. The frontend routes to one of N policy replicas. Each replica pairs one scheduler with one model runner. Action chunks return along the same path.</desc>
+  <desc id="description">A robot or simulator connects directly to the Dynamo frontend over OpenPI WebSocket. An optional route connects a robot over WIXL on 5G to an edge adapter, which passes observations to the same frontend. The frontend routes to one of N policy replicas. Each replica pairs one scheduler with one model runner enhanced with AITune. Action chunks return along the same path.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
       <path d="M1 1 9 5 1 9Z" fill="#466375"/>
@@ -34,7 +34,8 @@
     <path class="wire" d="M628 72h36"/>
 
     <rect x="670" y="48" width="174" height="48" rx="9" fill="#173f39"/>
-    <text x="757" y="78" class="light">Model runner</text>
+    <text x="757" y="70" class="light">Model runner</text>
+    <text x="757" y="88" class="route light">Enhanced with AITune</text>
   </g>
 
   <path class="wire optional" d="M105 102v40q0 7 7 7h193"/>
