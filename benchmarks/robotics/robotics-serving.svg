@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="452" viewBox="0 0 720 452" role="img" aria-labelledby="title description">
   <title id="title">Proposed Dynamo robotics serving architecture</title>
-  <desc id="description">Four separate processes, top to bottom. Observations travel from the robot through the frontend and scheduler to a model runner that uses AITune. Action chunks return through the same chain.</desc>
+  <desc id="description">Four processes exchange observations and action chunks. The client uses OpenPI WebSocket with MessagePack. The frontend and scheduler use Dynamo over TCP. The scheduler uses gRPC with Protobuf for a native runner, or WebSocket with MessagePack for an OpenPI-compatible server. The runner can execute any model forward, enhanced with AITune.</desc>
   <defs>
     <marker id="down" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
       <path d="M0 0 L10 5 L0 10Z" fill="#087465"/>
@@ -27,19 +27,25 @@
       <text x="43" y="62">Captures observations and executes buffered actions</text>
       <text x="43" y="179">Accepts the client WebSocket and routes to a replica</text>
       <text x="43" y="296">Checks deadlines and selects requests for dispatch</text>
-      <text x="43" y="421">OpenPI, Cosmos, or vLLM-Omni</text>
+      <text x="43" y="421">Any model forward</text>
     </g>
     <rect x="418" y="378" width="259" height="44" rx="6" fill="#196357"/>
-    <text x="547" y="406" text-anchor="middle" fill="#fff" font-size="16" font-weight="bold">Inference with AITune</text>
+    <text x="547" y="406" text-anchor="middle" fill="#fff" font-size="16" font-weight="bold">Enhanced with AITune</text>
     <g fill="#065f53" font-size="15">
-      <text x="70" y="107">Observation + RTC handoff</text>
-      <text x="70" y="224">Request + remaining time</text>
-      <text x="70" y="341">One request or an explicit batch</text>
+      <text x="70" y="98">OpenPI WebSocket · MessagePack</text>
+      <text x="70" y="119">Observation + RTC handoff</text>
+      <text x="70" y="215">Dynamo request plane · TCP</text>
+      <text x="70" y="236">Request + remaining time</text>
+      <text x="70" y="332">Native: gRPC · Protobuf</text>
+      <text x="70" y="353">OpenPI: WebSocket · MessagePack</text>
     </g>
     <g fill="#264f8c" font-size="15">
-      <text x="438" y="107">Action chunk + tick range</text>
-      <text x="438" y="224">Result for this robot</text>
-      <text x="438" y="341">Chunk per request + timings</text>
+      <text x="438" y="98">OpenPI WebSocket · MessagePack</text>
+      <text x="438" y="119">Action chunk + tick range</text>
+      <text x="438" y="215">Dynamo response plane · TCP</text>
+      <text x="438" y="236">Result for this robot</text>
+      <text x="438" y="332">Native: gRPC · Protobuf</text>
+      <text x="438" y="353">OpenPI: WebSocket · MessagePack</text>
     </g>
   </g>
   <g stroke="#087465" stroke-width="2.5" marker-end="url(#down)">

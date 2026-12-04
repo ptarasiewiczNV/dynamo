@@ -1,8 +1,18 @@
 # Proposed robotics serving architecture
 
-![Four processes exchange observations and action chunks. The Dynamo frontend selects a replica, the fleet scheduler dispatches work, and the model runner uses AITune for inference.](robotics-serving.svg)
+```mermaid
+flowchart TB
+    C["1. Robot client / environment<br/>Captures observations and executes actions"]
+    F["2. Dynamo frontend<br/>Routes the session to a replica"]
+    S["3. Fleet scheduler<br/>Checks deadlines and selects requests"]
+    R["4. Model runner<br/>Any model forward, enhanced with AITune"]
 
-The frontend chooses **where** an observation goes. The fleet scheduler chooses **when** to dispatch it. The model runner owns preprocessing, GPU execution, and action decoding. AITune accelerates inference inside the runner.
+    C <-->|"OpenPI WebSocket · MessagePack"| F
+    F <-->|"Dynamo request and response planes · TCP"| S
+    S <-->|"Native runner: gRPC · Protobuf<br/>OpenPI-compatible server: WebSocket · MessagePack"| R
+```
+
+Observations travel down the diagram and action chunks return up it. This design uses TCP between the frontend and scheduler. The runner adapter owns model-specific preprocessing and action decoding. [View as an image](robotics-serving.svg)
 
 ### Scheduler–runner interface
 
