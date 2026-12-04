@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="934" height="164" viewBox="0 0 934 164" role="img" aria-labelledby="title description">
+  <title id="title">PoL 3 direct WebSocket deployment</title>
+  <desc id="description">Robots connect to one Dynamo frontend. It assigns each new WebSocket session to a Cosmos 3 policy replica in round-robin order and relays observations and actions on that connection. AITune runs inside each engine in the proposed deployment.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M1 1 9 5 1 9Z" fill="#466375"/>
+    </marker>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; text-anchor: middle; fill: #183541; }
+      .name { font-size: 17px; font-weight: 700; }
+      .detail { font-size: 13px; fill: #345364; }
+      .replica { font-size: 15px; font-weight: 700; fill: #fff; }
+      .wire { fill: none; stroke: #466375; stroke-width: 1.8; stroke-linejoin: round; }
+    </style>
+  </defs>
+
+  <rect width="934" height="164" rx="14" fill="#fafcfb"/>
+  <rect x="16" y="58" width="178" height="54" rx="9" fill="#fff" stroke="#afc0c8"/>
+  <text x="105" y="91" class="name">Robot / simulator</text>
+
+  <path class="wire" d="M200 85h86" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="243" y="73" class="detail">OpenPI WS</text>
+
+  <rect x="292" y="52" width="203" height="66" rx="9" fill="#e9f0f9" stroke="#9eb4cd"/>
+  <text x="393" y="80" class="name">Dynamo frontend</text>
+  <text x="393" y="103" class="detail">Round robin per session</text>
+
+  <rect x="642" y="10" width="276" height="144" rx="12" fill="#eff6f2" stroke="#9ebfae"/>
+  <text x="780" y="35" class="name">Cosmos 3 + AITune</text>
+  <rect x="666" y="46" width="228" height="38" rx="7" fill="#173f39"/>
+  <text x="780" y="70" class="replica">Replica 1</text>
+  <rect x="666" y="99" width="228" height="38" rx="7" fill="#173f39"/>
+  <text x="780" y="123" class="replica">Replica N</text>
+
+  <path class="wire" d="M501 85h106" marker-start="url(#arrow)"/>
+  <text x="554" y="73" class="detail">Direct WS</text>
+  <path class="wire" d="M607 85V65h53" marker-end="url(#arrow)"/>
+  <path class="wire" d="M607 85v33h53" marker-end="url(#arrow)"/>
+</svg>

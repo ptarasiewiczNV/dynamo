@@ -1,3 +1,13 @@
+# Near-term deployment (PoL 3)
+
+![The Dynamo frontend assigns each new robot WebSocket session directly to one of N Cosmos 3 engine replicas. AITune runs inside each engine in the proposed deployment.](pol3-direct-serving.svg)
+
+Configure one WebSocket URL per replica of the same policy. Round robin picks a replica when a robot connects. All observations and action chunks for that session use that connection. The near-term target adds AITune inside each Cosmos 3 engine. [Direct WebSocket PR #19998](https://github.com/ai-dynamo/dynamo/pull/19998)
+
+**Start with one observation per inference call (batch size 1).** Check that concurrent robots receive chunks before their handoff deadlines on the available GPUs. If requests queue and deadlines slip, test batching across robots inside each engine. The existing benchmark measures concurrent clients against a single Cosmos replica. [Benchmark PR #20010](https://github.com/ai-dynamo/dynamo/pull/20010)
+
+---
+
 # Proposed robotics serving architecture
 
 ![A robot or simulator connects directly to the Dynamo frontend over OpenPI WebSocket. An optional WIXL route over 5G reaches the same frontend through an edge adapter. Each of N policy replicas pairs one scheduler with one model runner.](robotics-serving.svg)
