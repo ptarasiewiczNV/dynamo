@@ -15,15 +15,13 @@ The proposed frontend calls each scheduler directly over gRPC. The scheduler run
 
 ## Transport by link
 
-| Link | Protocol and payload |
-|---|---|
-| Robot ↔ frontend (OpenPI) | Persistent WebSocket over TCP. Binary MessagePack carries camera and state arrays upstream and action chunks downstream. Negotiate RTC fields and overload replies with capable clients. |
-| Robot ↔ edge (5G) | **WIXL is a candidate for the wireless link.** Encode camera frames on the robot. An edge adapter would assemble timestamped frames and robot state into observations for the frontend and return action chunks to the robot. |
-| Frontend ↔ scheduler | Direct gRPC over HTTP/2. A proposed unary `Predict` call carries one observation as opaque bytes plus request, episode and sequence IDs, a compatibility key and the remaining handoff budget. RTC requests also supply committed actions and their ticks. Each call returns an action chunk or a status. `GetStatus` reports model capabilities and queue load for routing. |
-| Scheduler ↔ native runner | Define `ExecuteBatch` independently of transport. Send request IDs and inline observations or buffer descriptors. Return one chunk per ID plus timing. gRPC/Protobuf supplies typed calls, deadlines and cancellation. With ZeroMQ IPC, the adapter must implement those semantics. |
-| Scheduler ↔ existing runner | Keep the OpenPI WebSocket for OpenPI and compatible Cosmos servers. Send one observation per call. For engines such as vLLM-Omni that batch internally, cap submissions and let the engine form GPU batches. |
-
-Start with configured replica addresses. The Dynamo frontend adapter maps each replica to a gRPC channel, propagates deadlines and cancellation, and translates replies for the robot.
+| Link | Transport idea | Request → reply |
+|---|---|---|
+| Robot ↔ frontend | OpenPI WebSocket with MessagePack | Camera frames and robot state → action chunk |
+| Robot ↔ edge adapter (5G) | WIXL (optional) | Encoded camera frames and robot state → action chunk |
+| Frontend ↔ scheduler | Direct gRPC | One observation and its deadline → action chunk or status |
+| Scheduler ↔ native runner | gRPC or, on the same host, ZeroMQ | A batch of observations → one action chunk per observation |
+| Scheduler ↔ existing runner | OpenPI-compatible WebSocket | One observation → one action chunk. Engines such as vLLM-Omni can batch these calls internally. |
 
 **When a newer observation arrives.** For clients with request IDs and policies that can skip observations, allow one running prediction and one pending per robot. Replace a queued observation when the newer one is valid for the same episode and can still meet the handoff. Once a prediction starts, finish it by default. Keep the newest usable observation for the next run and recheck its action ticks before dispatch. Legacy clients keep one request/reply at a time.
 
