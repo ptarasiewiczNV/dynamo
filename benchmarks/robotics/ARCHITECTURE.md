@@ -2,7 +2,7 @@
 
 ![Robot clients connect to one Dynamo frontend. It routes each session to one of N policy replicas. Each replica contains a scheduler that batches compatible requests and a dedicated model runner enhanced with AITune.](robotics-serving.svg)
 
-**Scale the scheduler and runner together.** One frontend fans out to N policy replicas. Each replica has two processes: one scheduler and its dedicated runner. A session goes to one replica, and action chunks return along the same route.
+**Scale the scheduler and runner together.** One frontend fans out to N policy replicas. In the initial deployment, each replica has a scheduler process and a dedicated runner process. The scheduler addresses one logical runner endpoint, which can later own a GPU worker group. A session goes to one replica, and action chunks return along the same route.
 
 The current direct OpenPI path already selects a policy server per session. The per-replica scheduler is proposed here. [Current WebSocket path](../../examples/openpi/README.md)
 
@@ -15,6 +15,10 @@ The current direct OpenPI path already selects a policy server per session. The 
 | Engine with its own scheduler, such as vLLM-Omni | Submit observations asynchronously. The engine forms GPU batches. |
 
 Use the existing WebSocket for compatibility. For native runners, use a typed gRPC interface to advertise batching, session state, and real-time chunking (RTC) support. Return measured batch size and inference time so the scheduler can estimate when the next result will be ready.
+
+### Queues and backpressure
+
+The frontend limits outstanding observations per session. The replica scheduler owns the bounded queue for native batching and can reject a request that would miss its handoff. The runner reports available execution slots. When an engine owns batching, its internal queue owns the batch wait and Dynamo limits submissions. [Comparison with vLLM V1 and overload behavior](VLLM_COMPARISON.md)
 
 ### Real-time chunking
 
