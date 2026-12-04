@@ -7,7 +7,21 @@
 //! sends metadata first and owns the observation and action formats. Clients
 //! can select a model with `?model=<name>` or connect to the sole policy.
 
+//! Sessions and deadlines: a connection is one session. Like other Dynamo
+//! requests it may name itself with the `x-dynamo-session-id` header; an
+//! OpenPI client can only choose the URL it connects to, so the name can also
+//! be given as the `session_id` query parameter (the header wins). How long a
+//! reply may take is configured on the frontend (`--action-deadline-ms`).
+//!
+//! Metrics: each observation is one frontend request on the `actions`
+//! endpoint, from the moment it arrived to the moment its reply was written
+//! to the socket, and is recorded in the request metrics every endpoint has.
+//! With a deadline configured, a reply is also counted as having met or
+//! missed it. The deadline is only measured: a late reply is still
+//! delivered.
+
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{
     Router,
@@ -15,13 +29,15 @@ use axum::{
         Query, State,
         ws::{Message, Utf8Bytes, WebSocketUpgrade, close_code},
     },
-    http::Method,
+    http::{HeaderMap, Method},
     response::Response,
     routing::get,
 };
+use dynamo_frontend_protocols::agents::HEADER_DYNAMO_SESSION_ID;
 use dynamo_frontend_protocols::types::{
     ActionBidirectionalEngine, ActionFrame, ActionFrameKind, ActionResponse,
 };
+use dynamo_metrics::request::{Endpoint, ErrorType, InflightGuard, Metrics};
 use dynamo_protocols::experimental::openpi;
 use dynamo_runtime::engine::AsyncEngineContextProvider;
 use dynamo_runtime::pipeline::{Context, ManyOut, RequestStream};
@@ -46,6 +62,40 @@ const MAX_CLIENT_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Default, Deserialize)]
 struct RobotOpenPiQuery {
     model: Option<String>,
+    /// Query form of [`HEADER_DYNAMO_SESSION_ID`].
+    session_id: Option<String>,
+}
+
+/// What a connection said about itself when it connected.
+#[derive(Debug, Clone, PartialEq)]
+struct Session {
+    /// The caller's name for the session, or one made up for the connection.
+    id: String,
+    model: Option<String>,
+    /// How long a reply may take: the frontend's configured deadline.
+    /// Measured, not enforced.
+    deadline: Option<Duration>,
+}
+
+impl Session {
+    fn new(headers: &HeaderMap, query: RobotOpenPiQuery, deadline: Option<Duration>) -> Self {
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        let id = header(HEADER_DYNAMO_SESSION_ID)
+            .map(str::to_string)
+            .or(query.session_id.filter(|id| !id.is_empty()))
+            .unwrap_or_else(|| format!("conn-{}", uuid::Uuid::new_v4()));
+        Self {
+            id,
+            model: query.model,
+            deadline,
+        }
+    }
 }
 
 pub(super) fn robot_openpi_router(state: Arc<service_v2::State>) -> (Vec<RouteDoc>, Router) {
@@ -59,41 +109,128 @@ pub(super) fn robot_openpi_router(state: Arc<service_v2::State>) -> (Vec<RouteDo
 async fn robot_openpi_ws_handler(
     State(state): State<Arc<service_v2::State>>,
     Query(query): Query<RobotOpenPiQuery>,
+    headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    let session = Session::new(&headers, query, state.action_deadline());
     let upgrade = upgrade
         .max_message_size(MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(MAX_CLIENT_MESSAGE_BYTES);
     websocket::upgrade(upgrade, state, move |writer, reader, state| {
-        Box::pin(handle_socket(writer, reader, state, query.model))
+        Box::pin(async move { handle_socket(writer, reader, state, &session).await })
     })
 }
 
+/// Relay one connection. Returns the Close frame to send, or `None` for a
+/// normal close.
 async fn handle_socket(
     ws_tx: &mut websocket::Writer,
     ws_rx: &mut websocket::Reader,
     state: &service_v2::State,
-    model: Option<String>,
+    session: &Session,
 ) -> Option<Message> {
-    let Some(engine) = state.manager().select_action_engine(model.as_deref()) else {
+    let Some((model, engine)) = state
+        .manager()
+        .select_action_model(session.model.as_deref())
+    else {
         let Ok(text) = serde_json::to_string(&openpi::TextError::policy_unavailable()) else {
             return Some(close_message(close_code::ERROR, "policy lookup failed"));
         };
         let _ = timeout(SOCKET_WRITE_TIMEOUT, ws_tx.send(Message::Text(text.into()))).await;
         return Some(close_message(close_code::NORMAL, ""));
     };
-    relay(ws_rx, ws_tx, engine).await
+    let requests = ActionRequests {
+        metrics: state.metrics_clone(),
+        model,
+        session: session.id.clone(),
+        deadline: session.deadline,
+    };
+    tracing::debug!(
+        session = %requests.session,
+        model = %requests.model,
+        deadline = ?requests.deadline,
+        "action session opened"
+    );
+    let close = relay(ws_rx, ws_tx, engine, &requests).await;
+    tracing::debug!(session = %requests.session, model = %requests.model, "action session closed");
+    close
 }
 
+/// Records each observation of a session as one frontend request on the
+/// `actions` endpoint, with the metrics every other request has: started and
+/// completed counts, inflight, and duration.
+struct ActionRequests {
+    metrics: Arc<Metrics>,
+    model: String,
+    session: String,
+    deadline: Option<Duration>,
+}
+
+impl ActionRequests {
+    /// An observation arrived. Until [`Self::replied`] it counts as inflight;
+    /// dropped without a reply, it is recorded as cancelled, which is what a
+    /// client leaving amounts to. See [`Self::worker_ended`] for the other case.
+    fn arrived(&self) -> InflightGuard {
+        let mut request = self.metrics.clone().create_inflight_guard(
+            &self.model,
+            Endpoint::Actions,
+            false,
+            &self.session,
+        );
+        request.mark_error(ErrorType::Cancelled);
+        request
+    }
+
+    /// The worker ended the session, or failed, with requests still open.
+    /// They are the worker's failures, not cancellations by the client.
+    fn worker_ended(&self, unanswered: &mut mpsc::UnboundedReceiver<InflightGuard>) {
+        while let Ok(mut request) = unanswered.try_recv() {
+            request.mark_error(ErrorType::Internal);
+        }
+    }
+
+    /// The reply was written to the socket. The frontend does not decode
+    /// payloads, so an error reply from the policy counts as a reply.
+    fn replied(&self, mut request: InflightGuard) {
+        request.mark_ok();
+        let Some(deadline) = self.deadline else {
+            return;
+        };
+        let elapsed_ms = request.elapsed_ms();
+        let met = elapsed_ms <= deadline.as_millis();
+        self.metrics
+            .inc_request_deadline(&self.model, &Endpoint::Actions, met);
+        if !met {
+            // Which session was late is detail for the log, not a metric label.
+            tracing::debug!(
+                session = %self.session,
+                model = %self.model,
+                elapsed_ms = elapsed_ms as u64,
+                deadline_ms = deadline.as_millis() as u64,
+                "action request missed its deadline"
+            );
+        }
+    }
+}
+
+/// Each binary message read off the socket is a request, open until its reply
+/// is written. The protocol answers binary messages one for one and in order,
+/// so replies are matched to requests by position. The worker's first binary
+/// frame is the handshake (the policy's metadata), which answers nothing even
+/// when a client has sent an observation without waiting for it.
 async fn relay<S, T>(
     ws_rx: &mut S,
     ws_tx: &mut T,
     engine: ActionBidirectionalEngine,
+    requests: &ActionRequests,
 ) -> Option<Message>
 where
     S: futures::Stream<Item = Result<Message, axum::Error>> + Unpin,
     T: futures::Sink<Message, Error = axum::Error> + Unpin,
 {
+    // Requests in arrival order, from the half that reads the client to the
+    // half that writes replies.
+    let (opened_tx, mut opened_rx) = mpsc::unbounded_channel::<InflightGuard>();
     // Apply backpressure after one queued observation. Each may contain several images.
     let (req_tx, req_rx) = mpsc::channel::<ActionFrame>(1);
     let input = Context::new(RequestStream::new(Box::pin(ReceiverStream::new(req_rx))));
@@ -101,7 +238,7 @@ where
     let stop = StopGeneration(input.context());
 
     let (end, mut responses) = {
-        let client = forward_client(ws_rx, req_tx);
+        let client = forward_client(ws_rx, req_tx, requests, opened_tx);
         tokio::pin!(client);
         let mut responses = tokio::select! {
             biased;
@@ -119,10 +256,20 @@ where
         };
         let end = tokio::select! {
             end = &mut client => end,
-            end = forward_responses(&mut responses, ws_tx) => end,
+            end = forward_responses(&mut responses, ws_tx, requests, &mut opened_rx) => end,
         };
         (end, responses)
     };
+    // A session the worker ended, or could not serve, leaves its open requests
+    // as the worker's failures. Any other ending is the client leaving.
+    let worker_fault = match &end {
+        RelayEnd::WorkerClose(_) => true,
+        RelayEnd::Done(Some(Message::Close(Some(close)))) => close.code != close_code::SIZE,
+        _ => false,
+    };
+    if worker_fault {
+        requests.worker_ended(&mut opened_rx);
+    }
     match end {
         RelayEnd::Done(close) => close,
         RelayEnd::WorkerClose(close) => {
@@ -160,7 +307,12 @@ enum RelayEnd {
     Done(Option<Message>),
 }
 
-async fn forward_client<S>(reader: &mut S, requests: mpsc::Sender<ActionFrame>) -> RelayEnd
+async fn forward_client<S>(
+    reader: &mut S,
+    requests: mpsc::Sender<ActionFrame>,
+    metrics: &ActionRequests,
+    opened: mpsc::UnboundedSender<InflightGuard>,
+) -> RelayEnd
 where
     S: futures::Stream<Item = Result<Message, axum::Error>> + Unpin,
 {
@@ -179,7 +331,11 @@ where
             msg = reader.next() => msg,
         };
         let frame = match msg {
-            Some(Ok(Message::Binary(data))) => ActionFrame::binary(data),
+            Some(Ok(Message::Binary(data))) => {
+                // Opened before the worker can see it, so its reply finds it.
+                let _ = opened.send(metrics.arrived());
+                ActionFrame::binary(data)
+            }
             Some(Ok(Message::Text(text))) => ActionFrame::text(text),
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
             Some(Ok(Message::Close(close))) => {
@@ -225,10 +381,16 @@ where
     }
 }
 
-async fn forward_responses<T>(responses: &mut ManyOut<ActionResponse>, writer: &mut T) -> RelayEnd
+async fn forward_responses<T>(
+    responses: &mut ManyOut<ActionResponse>,
+    writer: &mut T,
+    requests: &ActionRequests,
+    opened: &mut mpsc::UnboundedReceiver<InflightGuard>,
+) -> RelayEnd
 where
     T: futures::Sink<Message, Error = axum::Error> + Unpin,
 {
+    let mut handshake_relayed = false;
     while let Some(ActionResponse(annotated)) = responses.next().await {
         // A failing policy can supply its original Close alongside a typed route error.
         if (annotated.error.is_some() || annotated.is_error())
@@ -243,6 +405,7 @@ where
         let Some(frame) = annotated.data else {
             continue;
         };
+        let is_binary = frame.kind == ActionFrameKind::Binary;
         let message = match frame.kind {
             ActionFrameKind::Binary => Message::Binary(frame.data),
             ActionFrameKind::Text => match Utf8Bytes::try_from(frame.data) {
@@ -267,6 +430,11 @@ where
             Ok(Ok(()))
         ) {
             return RelayEnd::Done(None);
+        }
+        if is_binary && !std::mem::replace(&mut handshake_relayed, true) {
+            // The handshake; see `relay`.
+        } else if is_binary && let Ok(request) = opened.try_recv() {
+            requests.replied(request);
         }
     }
     RelayEnd::Done(Some(close_message(close_code::NORMAL, "")))

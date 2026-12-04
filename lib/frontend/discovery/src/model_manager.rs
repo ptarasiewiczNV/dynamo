@@ -1387,21 +1387,30 @@ impl ModelManager {
 
     /// Select a named action policy (including aliases), or the sole primary policy.
     pub fn select_action_engine(&self, name: Option<&str>) -> Option<ActionBidirectionalEngine> {
+        self.select_action_model(name).map(|(_, engine)| engine)
+    }
+
+    /// [`Self::select_action_engine`], with the name the policy was selected
+    /// under: the one asked for, or the sole primary policy's.
+    pub fn select_action_model(
+        &self,
+        name: Option<&str>,
+    ) -> Option<(String, ActionBidirectionalEngine)> {
         let catalog = self.catalog.load();
-        let model = match name {
-            Some(name) => catalog.models.get(name)?,
+        let (name, model) = match name {
+            Some(name) => (name, catalog.models.get(name)?),
             None => {
                 let mut policies = catalog.models.iter().filter(|(name, model)| {
                     !catalog.aliases.contains_key(*name) && model.has_action_engine()
                 });
-                let (_, only) = policies.next()?;
+                let (name, only) = policies.next()?;
                 if policies.next().is_some() {
                     return None;
                 }
-                only
+                (name.as_str(), only)
             }
         };
-        model.get_action_engine()
+        Some((name.to_string(), model.get_action_engine()?))
     }
 
     pub fn get_realtime_engine(
@@ -5276,6 +5285,11 @@ mod tests {
             &second,
             &manager.select_action_engine(None).unwrap()
         ));
+        // The name is the one asked for, or the sole policy's.
+        let name = |asked| manager.select_action_model(asked).map(|(name, _)| name);
+        assert_eq!(name(None).as_deref(), Some("second"));
+        assert_eq!(name(Some("second")).as_deref(), Some("second"));
+        assert_eq!(name(Some("missing")), None);
     }
 
     /// Registers one model that occupies `model_type`. Returns false when this test has no

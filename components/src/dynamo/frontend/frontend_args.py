@@ -212,6 +212,7 @@ class FrontendConfig(RouterConfigBase, KvRouterConfigBase, AisPerfConfigBase):
     http_host: str
     http_port: int
     batch_gateway_url: Optional[str] = None
+    action_deadline_ms: Optional[int] = None
     tls_cert_path: Optional[pathlib.Path]
     tls_key_path: Optional[pathlib.Path]
     tls_client_ca_cert_path: Optional[pathlib.Path]
@@ -336,6 +337,12 @@ class FrontendConfig(RouterConfigBase, KvRouterConfigBase, AisPerfConfigBase):
             raise ValueError(
                 "--batch-gateway-url is only supported by the HTTP frontend, "
                 f"so it cannot be combined with {mode_flag}"
+            )
+        if self.action_deadline_ms is not None and not (
+            0 <= self.action_deadline_ms <= _U32_MAX
+        ):
+            raise ValueError(
+                f"--action-deadline-ms must be between 0 and {_U32_MAX} (0=none)"
             )
         if self.migration_limit < 0 or self.migration_limit > _U32_MAX:
             raise ValueError(
@@ -532,6 +539,18 @@ class FrontendArgGroup(ArgGroup):
             env_var="DYN_HTTP_PORT",
             default=8000,
             help="HTTP port for the engine (u16).",
+            arg_type=int,
+            env=self.env,
+        )
+        add_argument(
+            g,
+            flag_name="--action-deadline-ms",
+            env_var="DYN_ACTION_DEADLINE_MS",
+            default=None,
+            help="How long a reply to a robot-policy (action) request may take, in "
+            "milliseconds, when the client states no deadline. Replies are counted as "
+            "met or missed in dynamo_frontend_request_deadline_total; a late reply is "
+            "still delivered. Unset or 0: no deadline.",
             arg_type=int,
             env=self.env,
         )

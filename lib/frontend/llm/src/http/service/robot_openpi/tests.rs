@@ -12,9 +12,42 @@ use dynamo_runtime::engine::{AsyncEngine, ResponseStream, async_trait};
 use dynamo_runtime::pipeline::{ManyIn, ManyOut};
 use dynamo_runtime::protocols::annotated::Annotated;
 
+use dynamo_metrics::request::{DEADLINE_MET, DEADLINE_MISSED, RequestType, Status};
+
 use super::*;
 
-/// A scripted policy worker: sends a handshake, echoes every binary frame, and
+fn action_requests(deadline: Option<Duration>) -> ActionRequests {
+    ActionRequests {
+        metrics: Arc::new(Metrics::new()),
+        model: "policy-a".to_string(),
+        session: "robot-1".to_string(),
+        deadline,
+    }
+}
+
+/// `requests_total` for the model on the `actions` endpoint.
+fn completed(metrics: &Metrics, status: &str, error_type: &str) -> u64 {
+    let (status, error_type) = match (status, error_type) {
+        ("success", "none") => (Status::Success, ErrorType::None),
+        ("error", "cancelled") => (Status::Error, ErrorType::Cancelled),
+        ("error", "internal") => (Status::Error, ErrorType::Internal),
+        other => panic!("unexpected labels {other:?}"),
+    };
+    metrics.get_request_counter(
+        "policy-a",
+        &Endpoint::Actions,
+        &RequestType::Unary,
+        &status,
+        &error_type,
+    )
+}
+
+fn deadline_count(metrics: &Metrics, deadline: &str) -> u64 {
+    metrics.get_request_deadline_count("policy-a", &Endpoint::Actions, deadline)
+}
+
+/// A scripted policy worker: sends a handshake, echoes every binary frame
+/// except `hold` (which it leaves unanswered), and
 /// reacts to text commands (`close` closes with a code, `fail` errors, `bye`
 /// ends the stream).
 struct ScriptedWorker {
@@ -50,6 +83,7 @@ impl AsyncEngine<ManyIn<ActionFrame>, ManyOut<ActionResponse>, anyhow::Error> fo
             yield ActionResponse::from_data(ActionFrame::binary(b"handshake".to_vec()));
             while let Some(frame) = requests.next().await {
                 match (frame.kind, frame.data.as_ref()) {
+                    (ActionFrameKind::Binary, b"hold") => {}
                     (ActionFrameKind::Binary, data) => {
                         let mut reply = b"echo:".to_vec();
                         reply.extend_from_slice(data);
@@ -114,13 +148,14 @@ async fn run_relay(
     });
     tokio::pin!(outgoing);
     let scripted = futures::stream::iter(client.into_iter().map(Ok));
+    let requests = action_requests(None);
     let close = with_relay_timeout(async {
         if then_close {
             let mut incoming = scripted;
-            relay(&mut incoming, &mut outgoing, engine).await
+            relay(&mut incoming, &mut outgoing, engine, &requests).await
         } else {
             let mut incoming = scripted.chain(futures::stream::pending());
-            relay(&mut incoming, &mut outgoing, engine).await
+            relay(&mut incoming, &mut outgoing, engine, &requests).await
         }
     })
     .await;
@@ -231,14 +266,203 @@ async fn oversize_message_closes_with_1009_like_the_reference_server() {
         futures::stream::once(async move { Err::<Message, _>(oversize) })
             .chain(futures::stream::pending()),
     );
-    let close =
-        with_relay_timeout(relay(&mut incoming, &mut outgoing, ScriptedWorker::new())).await;
+    let close = with_relay_timeout(relay(
+        &mut incoming,
+        &mut outgoing,
+        ScriptedWorker::new(),
+        &action_requests(None),
+    ))
+    .await;
     assert_eq!(
         close_parts(close),
         Some((
             close_code::SIZE,
             "frame exceeds limit of 16777216 bytes".to_string()
         ))
+    );
+}
+
+#[tokio::test]
+async fn each_observation_is_a_request_but_the_handshake_and_text_are_not() {
+    let outgoing = futures::sink::unfold((), |(), _: Message| async { Ok::<_, axum::Error>(()) });
+    tokio::pin!(outgoing);
+    let mut incoming = futures::stream::iter(
+        [
+            Message::Binary(b"obs-1".to_vec().into()),
+            Message::Text("status".into()),
+            Message::Binary(b"obs-2".to_vec().into()),
+            Message::Text("bye".into()),
+        ]
+        .map(Ok),
+    )
+    .chain(futures::stream::pending());
+    let requests = action_requests(Some(Duration::from_secs(60)));
+    relay(
+        &mut incoming,
+        &mut outgoing,
+        ScriptedWorker::new(),
+        &requests,
+    )
+    .await;
+    // Four frames were written (handshake, two echoes, one text); two are replies.
+    let metrics = &requests.metrics;
+    assert_eq!(completed(metrics, "success", "none"), 2);
+    assert_eq!(metrics.get_inflight_count("policy-a"), 0);
+    assert_eq!(deadline_count(metrics, DEADLINE_MET), 2);
+    assert_eq!(deadline_count(metrics, DEADLINE_MISSED), 0);
+}
+
+/// A policy that sends its handshake only after the first observation has
+/// reached it, then ends without answering.
+struct LateHandshake;
+
+#[async_trait]
+impl AsyncEngine<ManyIn<ActionFrame>, ManyOut<ActionResponse>, anyhow::Error> for LateHandshake {
+    async fn generate(
+        &self,
+        input: ManyIn<ActionFrame>,
+    ) -> anyhow::Result<ManyOut<ActionResponse>> {
+        let context = input.context();
+        let (requests, _) = input.into_parts();
+        let mut requests = requests.take().expect("request stream taken once");
+        let output = stream! {
+            requests.next().await;
+            yield ActionResponse::from_data(ActionFrame::binary(b"handshake".to_vec()));
+        };
+        Ok(ResponseStream::new(Box::pin(output), context))
+    }
+}
+
+/// Relay `client` messages (the socket stays open after them unless
+/// `then_close`) and return the metrics the session recorded.
+async fn relay_metrics(
+    engine: ActionBidirectionalEngine,
+    client: Vec<Message>,
+    then_close: bool,
+) -> Arc<Metrics> {
+    let outgoing = futures::sink::unfold((), |(), _: Message| async { Ok::<_, axum::Error>(()) });
+    tokio::pin!(outgoing);
+    let requests = action_requests(Some(Duration::from_secs(60)));
+    let scripted = futures::stream::iter(client.into_iter().map(Ok));
+    if then_close {
+        let mut incoming = scripted;
+        relay(&mut incoming, &mut outgoing, engine, &requests).await;
+    } else {
+        let mut incoming = scripted.chain(futures::stream::pending());
+        relay(&mut incoming, &mut outgoing, engine, &requests).await;
+    }
+    requests.metrics.clone()
+}
+
+#[tokio::test]
+async fn the_handshake_does_not_answer_an_observation_sent_before_it() {
+    let metrics = relay_metrics(
+        Arc::new(LateHandshake),
+        vec![Message::Binary(b"obs".to_vec().into())],
+        false,
+    )
+    .await;
+    assert_eq!(completed(&metrics, "success", "none"), 0);
+    assert_eq!(deadline_count(&metrics, DEADLINE_MET), 0);
+    // The policy ended without answering it.
+    assert_eq!(completed(&metrics, "error", "internal"), 1);
+    assert_eq!(metrics.get_inflight_count("policy-a"), 0);
+}
+
+#[tokio::test]
+async fn a_request_open_when_the_client_leaves_is_cancelled() {
+    let metrics = relay_metrics(
+        ScriptedWorker::new(),
+        vec![Message::Binary(b"hold".to_vec().into())],
+        true,
+    )
+    .await;
+    assert_eq!(completed(&metrics, "error", "cancelled"), 1);
+    assert_eq!(completed(&metrics, "error", "internal"), 0);
+    assert_eq!(metrics.get_inflight_count("policy-a"), 0);
+}
+
+#[tokio::test]
+async fn a_request_open_when_the_worker_fails_or_closes_is_an_internal_error() {
+    for command in ["fail", "close", "bye"] {
+        let metrics = relay_metrics(
+            ScriptedWorker::new(),
+            vec![
+                Message::Binary(b"obs".to_vec().into()),
+                Message::Binary(b"hold".to_vec().into()),
+                Message::Text(command.into()),
+            ],
+            false,
+        )
+        .await;
+        assert_eq!(completed(&metrics, "success", "none"), 1, "{command}");
+        assert_eq!(completed(&metrics, "error", "internal"), 1, "{command}");
+        assert_eq!(completed(&metrics, "error", "cancelled"), 0, "{command}");
+        assert_eq!(metrics.get_inflight_count("policy-a"), 0, "{command}");
+    }
+}
+
+#[test]
+fn an_observation_left_unanswered_is_a_cancelled_request() {
+    let requests = action_requests(Some(Duration::from_secs(60)));
+    // What `relay` does when the connection ends with a request still open.
+    drop(requests.arrived());
+    let metrics = &requests.metrics;
+    assert_eq!(completed(metrics, "error", "cancelled"), 1);
+    assert_eq!(completed(metrics, "success", "none"), 0);
+    assert_eq!(metrics.get_inflight_count("policy-a"), 0);
+    assert_eq!(deadline_count(metrics, DEADLINE_MET), 0);
+}
+
+#[tokio::test]
+async fn replies_are_counted_against_the_session_deadline() {
+    let requests = action_requests(Some(Duration::from_millis(20)));
+    requests.replied(requests.arrived());
+    let late = requests.arrived();
+    assert_eq!(requests.metrics.get_inflight_count("policy-a"), 1);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    requests.replied(late);
+    assert_eq!(deadline_count(&requests.metrics, DEADLINE_MET), 1);
+    assert_eq!(deadline_count(&requests.metrics, DEADLINE_MISSED), 1);
+    assert_eq!(completed(&requests.metrics, "success", "none"), 2);
+
+    // Without a deadline a reply is counted as neither.
+    let requests = action_requests(None);
+    requests.replied(requests.arrived());
+    assert_eq!(deadline_count(&requests.metrics, DEADLINE_MET), 0);
+    assert_eq!(deadline_count(&requests.metrics, DEADLINE_MISSED), 0);
+    assert_eq!(completed(&requests.metrics, "success", "none"), 1);
+}
+
+#[test]
+fn session_id_comes_from_the_header_or_the_query_and_the_deadline_from_the_frontend() {
+    let query = |raw: &str| -> RobotOpenPiQuery {
+        let uri: axum::http::Uri = format!("http://frontend{}?{raw}", openpi::PATH)
+            .parse()
+            .unwrap();
+        Query::try_from_uri(&uri).unwrap().0
+    };
+    let mut headers = HeaderMap::new();
+
+    let session = Session::new(&headers, query("model=policy-a"), None);
+    assert!(session.id.starts_with("conn-"), "a session is always named");
+    assert_eq!(session.model.as_deref(), Some("policy-a"));
+    assert_eq!(session.deadline, None);
+
+    // What an OpenPI client can set: the URL.
+    let session = Session::new(&headers, query("session_id=robot-7"), None);
+    assert_eq!(session.id, "robot-7");
+
+    // The header, as on other Dynamo requests, wins over the query.
+    headers.insert(HEADER_DYNAMO_SESSION_ID, "robot-9".parse().unwrap());
+    let session = Session::new(&headers, query("session_id=robot-7"), None);
+    assert_eq!(session.id, "robot-9");
+
+    // The deadline is the frontend's; a connection cannot set its own.
+    let configured = Some(Duration::from_millis(800));
+    assert_eq!(
+        Session::new(&headers, query("deadline_ms=500"), configured).deadline,
+        configured
     );
 }
 

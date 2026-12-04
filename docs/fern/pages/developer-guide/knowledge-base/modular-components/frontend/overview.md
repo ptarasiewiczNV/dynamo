@@ -50,6 +50,10 @@ Frontend will download the files it needs from Hugging Face, no setup is require
 
 If the model is not available on Hugging Face, such as a private or customized model, you will need to make the model files available locally at the same file path as on the backend. The backend's `--model-path <here>` will need to exist on the frontend and contain at least the configuration (JSON) files.
 
+### OpenPI Policy Server
+
+Each observation is counted as one request with `endpoint="actions"` in the frontend's [request metrics](../../../../reference/observability/metrics-catalog.mdx#frontend-metrics), measured from its arrival to the moment its reply is written to the client. Robot clients do not say how long a reply may take, so set it with `--action-deadline-ms` (`DYN_ACTION_DEADLINE_MS`): `dynamo_frontend_request_deadline_total` then counts each reply as `met` or `missed`. The deadline is measured, not enforced. The request duration histogram's default buckets start at one second, so set `DYN_METRICS_REQUEST_DURATION_MIN` (for example `0.01`) to resolve sub-second replies.
+
 ### KServe gRPC Frontend
 
 ```bash
