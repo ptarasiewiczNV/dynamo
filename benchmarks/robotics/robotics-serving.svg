@@ -1,49 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="168" viewBox="0 0 1000 168" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="128" viewBox="0 0 880 128" role="img" aria-labelledby="title description">
   <title id="title">Proposed robotics serving architecture</title>
-  <desc id="description">Robot or simulator, Dynamo frontend, scheduler, and model runner, in request order. Each policy replica pairs one scheduler with one runner. Action chunks return along the same links.</desc>
+  <desc id="description">A robot or simulator sends observations to the Dynamo frontend. The frontend routes to one of N policy replicas. Each replica pairs one scheduler with one model runner. Action chunks return along the same path.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
       <path d="M1 1 9 5 1 9Z" fill="#466375"/>
     </marker>
     <style>
-      text { font-family: "DejaVu Sans", sans-serif; text-anchor: middle; fill: #183541; }
-      .name { font-size: 17px; font-weight: 700; }
-      .detail { font-size: 13px; }
-      .link { font-size: 13px; fill: #345364; }
+      text { font: bold 17px "DejaVu Sans", sans-serif; text-anchor: middle; fill: #183541; }
+      .replica { font-size: 14px; fill: #205849; text-anchor: start; }
       .wire { stroke: #466375; stroke-width: 1.8; marker-start: url(#arrow); marker-end: url(#arrow); }
-      .group { font-size: 15px; font-weight: 700; text-anchor: start; fill: #205849; }
       .light { fill: #fff; }
     </style>
   </defs>
 
-  <rect width="1000" height="168" rx="14" fill="#fafcfb"/>
-  <rect x="554" y="25" width="430" height="122" rx="12" fill="#dcebe3" stroke="#b6cec1"/>
-  <rect x="548" y="19" width="430" height="122" rx="12" fill="#eff6f2" stroke="#9ebfae"/>
-  <text x="564" y="46" class="group">Policy replica × N</text>
+  <rect width="880" height="128" rx="14" fill="#fafcfb"/>
+  <rect x="448" y="12" width="416" height="102" rx="12" fill="#eff6f2" stroke="#9ebfae"/>
+  <text x="468" y="36" class="replica">Policy replica × N</text>
 
-  <rect x="16" y="62" width="152" height="65" rx="9" fill="#fff" stroke="#afc0c8"/>
-  <text x="92" y="90" class="name">Environment</text>
-  <text x="92" y="111" class="detail">Robot or simulator</text>
+  <rect x="16" y="48" width="178" height="48" rx="9" fill="#fff" stroke="#afc0c8"/>
+  <text x="105" y="78">Robot / simulator</text>
+  <path class="wire" d="M200 72h32"/>
 
-  <path class="wire" d="M174 95h85"/>
-  <text x="216" y="82" class="link">WebSocket</text>
+  <rect x="238" y="48" width="180" height="48" rx="9" fill="#e9f0f9" stroke="#9eb4cd"/>
+  <text x="328" y="78">Dynamo frontend</text>
+  <path class="wire" d="M424 72h38"/>
 
-  <rect x="265" y="62" width="181" height="65" rx="9" fill="#e9f0f9" stroke="#9eb4cd"/>
-  <text x="355" y="90" class="name">Dynamo frontend</text>
-  <text x="355" y="111" class="detail">Routes requests</text>
+  <rect x="468" y="48" width="154" height="48" rx="9" fill="#fff" stroke="#9abbb0"/>
+  <text x="545" y="78">Scheduler</text>
+  <path class="wire" d="M628 72h36"/>
 
-  <path class="wire" d="M452 95h106"/>
-  <text x="503" y="82" class="link">Dynamo TCP</text>
-
-  <rect x="564" y="62" width="148" height="65" rx="9" fill="#fff" stroke="#9abbb0"/>
-  <text x="638" y="90" class="name">Scheduler</text>
-  <text x="638" y="111" class="detail">Batches requests</text>
-
-  <path class="wire" d="M718 95h73"/>
-  <text x="754" y="82" class="link">gRPC / WS</text>
-
-  <rect x="797" y="62" width="165" height="65" rx="9" fill="#173f39"/>
-  <text x="879" y="84" class="name light">Model runner</text>
-  <text x="879" y="103" class="detail light">Any model forward,</text>
-  <text x="879" y="119" class="detail light">enhanced with AITune</text>
+  <rect x="670" y="48" width="174" height="48" rx="9" fill="#173f39"/>
+  <text x="757" y="78" class="light">Model runner</text>
 </svg>
