@@ -1,69 +1,49 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="486" viewBox="0 0 900 486" role="img" aria-labelledby="title description">
-  <title id="title">Proposed Dynamo robotics serving architecture</title>
-  <desc id="description">A robot sends tensor observations over an OpenPI WebSocket and receives action chunks. One Dynamo frontend routes each session over TCP to one of N policy replicas. In each replica, a scheduler process contains a Dynamo endpoint adapter and an independent core that bounds the queue and batches by deadline. A separate model runner accepts native gRPC batches or individual OpenPI WebSocket observations.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="168" viewBox="0 0 1000 168" role="img" aria-labelledby="title description">
+  <title id="title">Proposed robotics serving architecture</title>
+  <desc id="description">Robot or simulator, Dynamo frontend, scheduler, and model runner, in request order. Each policy replica pairs one scheduler with one runner. Action chunks return along the same links.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-      <path d="M1 1 9 5 1 9Z" fill="#436071"/>
+      <path d="M1 1 9 5 1 9Z" fill="#466375"/>
     </marker>
     <style>
-      text { font-family: "DejaVu Sans", sans-serif; fill: #183541; }
-      .name { font-size: 21px; font-weight: 700; }
-      .body { font-size: 14px; }
-      .wire-label { font-size: 14px; fill: #2f5162; text-anchor: middle; }
-      .subhead { font-size: 15px; font-weight: 700; fill: #205849; }
-      .wire { fill: none; stroke: #436071; stroke-width: 2; stroke-linejoin: round; }
-      .on-dark { fill: #fff; }
-      .on-dark-muted { fill: #d3efe3; }
+      text { font-family: "DejaVu Sans", sans-serif; text-anchor: middle; fill: #183541; }
+      .name { font-size: 17px; font-weight: 700; }
+      .detail { font-size: 13px; }
+      .link { font-size: 13px; fill: #345364; }
+      .wire { stroke: #466375; stroke-width: 1.8; marker-start: url(#arrow); marker-end: url(#arrow); }
+      .group { font-size: 15px; font-weight: 700; text-anchor: start; fill: #205849; }
+      .light { fill: #fff; }
     </style>
   </defs>
 
-  <rect width="900" height="486" rx="14" fill="#fafcfb"/>
-  <rect x="26" y="21" width="273" height="98" rx="12" fill="#fff" stroke="#adbec7"/>
-  <text x="46" y="55" class="name">Robot / simulator</text>
-  <text x="46" y="81" class="body">Sends camera and state tensors</text>
-  <text x="46" y="102" class="body">Executes actions at each tick</text>
+  <rect width="1000" height="168" rx="14" fill="#fafcfb"/>
+  <rect x="554" y="25" width="430" height="122" rx="12" fill="#dcebe3" stroke="#b6cec1"/>
+  <rect x="548" y="19" width="430" height="122" rx="12" fill="#eff6f2" stroke="#9ebfae"/>
+  <text x="564" y="46" class="group">Policy replica × N</text>
 
-  <path class="wire" d="M305 69h251" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <text x="431" y="54" class="wire-label">OpenPI WebSocket · MessagePack</text>
-  <text x="431" y="93" class="wire-label">Observations →</text>
-  <text x="431" y="112" class="wire-label">← Action chunks</text>
+  <rect x="16" y="62" width="152" height="65" rx="9" fill="#fff" stroke="#afc0c8"/>
+  <text x="92" y="90" class="name">Environment</text>
+  <text x="92" y="111" class="detail">Robot or simulator</text>
 
-  <rect x="562" y="21" width="312" height="98" rx="12" fill="#e9f0f9" stroke="#9eb4cd"/>
-  <text x="583" y="55" class="name">Dynamo frontend</text>
-  <text x="583" y="81" class="body">Routes to a compatible replica</text>
-  <text x="583" y="102" class="body">Limits in-flight requests and bytes</text>
+  <path class="wire" d="M174 95h85"/>
+  <text x="216" y="82" class="link">WebSocket</text>
 
-  <rect x="26" y="251" width="848" height="216" rx="14" fill="#eff6f2" stroke="#a9c5b9"/>
-  <text x="46" y="276" class="subhead">Policy replica 1</text>
-  <path class="wire" d="M718 124v40H268v119" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <path class="wire" d="M718 164v15" marker-end="url(#arrow)"/>
-  <circle cx="718" cy="164" r="3.5" fill="#436071"/>
-  <text x="474" y="153" class="wire-label">Dynamo request / response planes</text>
-  <text x="474" y="186" class="wire-label">TCP · MessagePack</text>
-  <text x="474" y="208" class="wire-label">Header + opaque tensor bytes</text>
+  <rect x="265" y="62" width="181" height="65" rx="9" fill="#e9f0f9" stroke="#9eb4cd"/>
+  <text x="355" y="90" class="name">Dynamo frontend</text>
+  <text x="355" y="111" class="detail">Routes requests</text>
 
-  <rect x="592" y="184" width="252" height="57" rx="9" fill="#f3f8f6" stroke="#9cbcae" stroke-dasharray="5 3"/>
-  <text x="718" y="207" class="subhead" text-anchor="middle">Policy replicas 2 … N</text>
-  <text x="718" y="228" class="body" text-anchor="middle">Same scheduler + runner pair</text>
+  <path class="wire" d="M452 95h106"/>
+  <text x="503" y="82" class="link">Dynamo TCP</text>
 
-  <rect x="44" y="290" width="289" height="160" rx="10" fill="#fff" stroke="#9abbb0"/>
-  <text x="61" y="318" class="name">Scheduler</text>
-  <text x="61" y="344" class="subhead">Dynamo endpoint adapter</text>
-  <text x="61" y="364" class="body">Transport and cancellation</text>
-  <path d="M61 375h253" stroke="#d4e3dc"/>
-  <text x="61" y="395" class="subhead">Independent batching core</text>
-  <text x="61" y="416" class="body">Bounds queue by count and bytes</text>
-  <text x="61" y="436" class="body">Batches compatible work by deadline</text>
+  <rect x="564" y="62" width="148" height="65" rx="9" fill="#fff" stroke="#9abbb0"/>
+  <text x="638" y="90" class="name">Scheduler</text>
+  <text x="638" y="111" class="detail">Batches requests</text>
 
-  <path class="wire" d="M339 371h245" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
-  <text x="462" y="351" class="wire-label">Native batch · gRPC / Protobuf</text>
-  <text x="462" y="399" class="wire-label">OpenPI · WebSocket / MessagePack</text>
+  <path class="wire" d="M718 95h73"/>
+  <text x="754" y="82" class="link">gRPC / WS</text>
 
-  <rect x="591" y="290" width="264" height="160" rx="10" fill="#173f39"/>
-  <text x="609" y="319" class="name on-dark">Model runner</text>
-  <text x="609" y="346" class="body on-dark">Any model forward,</text>
-  <text x="609" y="367" class="body on-dark">enhanced with AITune</text>
-  <path d="M609 381h226" stroke="#3b695d"/>
-  <text x="609" y="406" class="body on-dark-muted">Decodes and stacks tensors</text>
-  <text x="609" y="428" class="body on-dark-muted">Returns one chunk per request</text>
+  <rect x="797" y="62" width="165" height="65" rx="9" fill="#173f39"/>
+  <text x="879" y="84" class="name light">Model runner</text>
+  <text x="879" y="103" class="detail light">Any model forward,</text>
+  <text x="879" y="119" class="detail light">enhanced with AITune</text>
 </svg>

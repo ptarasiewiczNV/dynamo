@@ -1,8 +1,8 @@
 # Proposed robotics serving architecture
 
-One frontend routes to **N policy replicas**. Scale each scheduler with its dedicated runner. They run in separate processes, and one runner endpoint can serve several GPUs. Today the Dynamo frontend relays OpenPI frames directly to the policy server. The diagram adds the proposed scheduler. [Current relay](../../lib/backends/openpi/src/engine.rs)
+![An environment connects to a Dynamo frontend, which routes to one of N policy replicas. Each replica pairs a scheduler with a model runner.](robotics-serving.svg)
 
-![Robot clients send tensor observations over WebSocket to a Dynamo frontend. It routes over TCP to one of N replicas. Each scheduler has a Dynamo adapter and an independent batching core. A dedicated runner takes gRPC batches or OpenPI WebSocket observations and returns action chunks.](robotics-serving.svg)
+One frontend routes to **N policy replicas**. Each replica scales as a pair of processes, one scheduler and one runner. A runner can use several GPUs. Observations travel left to right and action chunks return along the same path. Today the OpenPI relay connects the frontend directly to the policy server. [Current relay](../../lib/backends/openpi/src/engine.rs)
 
 ## Who owns what?
 
