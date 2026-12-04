@@ -1,35 +1,27 @@
 # Proposed robotics serving architecture
 
-![Robot clients connect to one Dynamo frontend. It routes each session to one of N policy replicas. Each replica contains a scheduler that batches compatible requests and a dedicated model runner enhanced with AITune.](robotics-serving.svg)
+One frontend routes to **N policy replicas**. Scale each scheduler with its dedicated runner. They run in separate processes, and one runner endpoint can serve several GPUs. Today the Dynamo frontend relays OpenPI frames directly to the policy server. The diagram adds the proposed scheduler. [Current relay](../../lib/backends/openpi/src/engine.rs)
 
-**Scale the scheduler and runner together.** One frontend fans out to N policy replicas. In the initial deployment, each replica has a scheduler process and a dedicated runner process. The scheduler addresses one logical runner endpoint, which can later own a GPU worker group. A session goes to one replica, and action chunks return along the same route.
+![Robot clients send tensor observations over WebSocket to a Dynamo frontend. It routes over TCP to one of N replicas. Each scheduler has a Dynamo adapter and an independent batching core. A dedicated runner takes gRPC batches or OpenPI WebSocket observations and returns action chunks.](robotics-serving.svg)
 
-The current direct OpenPI path already selects a policy server per session. The per-replica scheduler is proposed here. [Current WebSocket path](../../examples/openpi/README.md)
+## Who owns what?
 
-### Scheduler–runner interface
-
-| Runner | Dispatch |
+| Process | Responsibility |
 |---|---|
-| Stock OpenPI or Cosmos WebSocket server | Send one observation per call. Dynamo orders requests by deadline. |
-| Batch-capable policy runner | Send compatible observations together via `ExecuteBatch`. The runner builds the tensors and returns one chunk per request ID. |
-| Engine with its own scheduler, such as vLLM-Omni | Submit observations asynchronously. The engine forms GPU batches. |
+| Robot / simulator | Owns the control clock. For real-time chunking (RTC), send the committed actions, their ticks and the remaining handoff budget. Apply a reply only while its episode and ticks are current. |
+| Dynamo frontend | Select a compatible replica by estimated finish time. Keep sessions on their replica when the model holds episode state. Start with one outstanding replan per robot and bound buffered bytes in both directions. |
+| Scheduler | Only its endpoint adapter uses `dynamo-runtime` or the Python binding for discovery, transport and cancellation. The core owns the native batching queue, limits request count and bytes, and groups compatible observations by deadline. |
+| Model runner | Decode observations, stack tensors and run the forward pass on the GPU with AITune. Keep model state and any KV cache here. RTC-capable models condition on the committed actions. |
 
-Use the existing WebSocket for compatibility. For native runners, use a typed gRPC interface to advertise batching, session state, and real-time chunking (RTC) support. Return measured batch size and inference time so the scheduler can estimate when the next result will be ready.
+## What crosses each link?
 
-### Tensor payloads and Dynamo dependencies
+| Link | Transport and protocol | Request → reply |
+|---|---|---|
+| Robot ↔ frontend | OpenPI WebSocket over TCP, binary MessagePack | Camera and state arrays → action chunk. Negotiate RTC fields and per-request overload replies as extensions. |
+| Frontend ↔ scheduler | Dynamo request/response planes over TCP, MessagePack payload | Scheduling header (ID, remaining budget, compatibility key, byte count) plus the original observation bytes → chunk or status. The core reads only the header. |
+| Scheduler ↔ native runner | gRPC over HTTP/2, Protobuf | `ExecuteBatch` sends IDs and observations → one chunk per ID plus timing. Start with one batch in flight. |
+| Scheduler ↔ OpenPI-compatible runner | WebSocket over TCP, binary MessagePack | One observation → one chunk per call (OpenPI / Cosmos). For an internally batching engine such as vLLM-Omni, cap concurrent submissions and let the engine form batches. |
 
-**Today.** In direct OpenPI mode the frontend wraps each binary WebSocket message in an `ActionFrame` holding `Bytes`. The in-process direct adapter forwards those bytes to the upstream WebSocket. The policy server decodes the MessagePack observation, including its NumPy arrays. This path has a 16 MiB client message limit. A remote Dynamo endpoint introduces a new serialization and transport boundary. Its request codec defaults to MessagePack with JSON fallback for legacy endpoints. [Frame type](../../lib/frontend/protocols/src/types.rs) · [Direct adapter](../../lib/backends/openpi/src/engine.rs) · [Runtime codec](../../lib/runtime/src/pipeline/network.rs)
+**Backpressure.** Return `busy` when the queue is full or `deadline_exceeded` when running work, queue wait, inference and delivery would miss the handoff. Release the runner slot on completion or confirmed abort.
 
-**Proposed dependency boundary.** Host a thin Dynamo endpoint adapter *inside the scheduler process*. The adapter uses `dynamo-runtime` (or its Python binding) for discovery, request/response transport, and cancellation. The scheduling library takes ordinary request IDs, deadlines, compatibility keys, payload byte counts and opaque buffer references. It can run against a fake clock and runner without loading Dynamo. Model servers continue to expose their own WebSocket or gRPC interface. [Example Dynamo endpoint](../../examples/custom_backend/hello_world/hello_world.py)
-
-**Start with host bytes.** Carry a small scheduling header beside the original binary observation. RTC-aware clients supply the handoff budget explicitly. Keep image decoding, tensor collation and host-to-device upload in the runner. Three raw 640 × 480 RGB8 cameras take 2.64 MiB per observation before framing, so bound queued bytes as well as requests. Measure bytes and serialization time on both hops. If copies dominate, a co-located native runner can accept a shared-memory reference. GPU-resident producers can use registered NIXL transfers on supported deployments. Define dtype, shape, layout, byte length and buffer lifetime for tensor references. Release a buffer after its last consumer finishes, including cancellation. Dynamo already uses a descriptor and explicit release for multimodal embeddings. [NIXL Connect](../../docs/fern/pages/reference/nixl-connect/overview.mdx) · [Embedding transfer](../../components/src/dynamo/common/multimodal/embedding_transfer.py)
-
-### Queues and backpressure
-
-The frontend limits outstanding observations per session. The replica scheduler owns the bounded queue for native batching and can reject a request that would miss its handoff. The runner reports available execution slots. When an engine owns batching, its internal queue owns the batch wait and Dynamo limits submissions. [Comparison with vLLM V1 and overload behavior](VLLM_COMPARISON.md)
-
-### Real-time chunking
-
-At 50 Hz, five committed actions give the server 100 ms before handoff. The robot sends those actions and their tick range with its observation. The scheduler budgets time for queueing, inference, and return. An RTC-capable runner conditions the new chunk on the committed actions. The robot checks the returned episode and tick range before applying it.
-
-[Benchmark and supporting research](README.md#robotics-and-physical-ai-serving-in-dynamo)
+[vLLM comparison and queueing example](VLLM_COMPARISON.md) · [Benchmark and serving research](README.md#robotics-and-physical-ai-serving-in-dynamo) · [Dynamo payload codec](../../lib/runtime/src/pipeline/network.rs)
