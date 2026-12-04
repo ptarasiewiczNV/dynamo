@@ -1,18 +1,10 @@
 # Proposed robotics serving architecture
 
-```mermaid
-flowchart TB
-    C["1. Robot client / environment<br/>Captures observations and executes actions"]
-    F["2. Dynamo frontend<br/>Routes the session to a replica"]
-    S["3. Fleet scheduler<br/>Checks deadlines and selects requests"]
-    R["4. Model runner<br/>Any model forward, enhanced with AITune"]
+![Robot clients connect to one Dynamo frontend. It routes each session to one of N policy replicas. Each replica contains a scheduler that batches compatible requests and a dedicated model runner enhanced with AITune.](robotics-serving.svg)
 
-    C <-->|"OpenPI WebSocket · MessagePack"| F
-    F <-->|"Dynamo request and response planes · TCP"| S
-    S <-->|"Native runner: gRPC · Protobuf<br/>OpenPI-compatible server: WebSocket · MessagePack"| R
-```
+**Scale the scheduler and runner together.** One frontend fans out to N policy replicas. Each replica has two processes: one scheduler and its dedicated runner. A session goes to one replica, and action chunks return along the same route.
 
-Observations travel down the diagram and action chunks return up it. This design uses TCP between the frontend and scheduler. The runner adapter owns model-specific preprocessing and action decoding. [View as an image](robotics-serving.svg)
+The current direct OpenPI path already selects a policy server per session. The per-replica scheduler is proposed here. [Current WebSocket path](../../examples/openpi/README.md)
 
 ### Scheduler–runner interface
 

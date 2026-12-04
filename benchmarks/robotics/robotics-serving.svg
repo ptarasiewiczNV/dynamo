@@ -1,57 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="452" viewBox="0 0 720 452" role="img" aria-labelledby="title description">
-  <title id="title">Proposed Dynamo robotics serving architecture</title>
-  <desc id="description">Four processes exchange observations and action chunks. The client uses OpenPI WebSocket with MessagePack. The frontend and scheduler use Dynamo over TCP. The scheduler uses gRPC with Protobuf for a native runner, or WebSocket with MessagePack for an OpenPI-compatible server. The runner can execute any model forward, enhanced with AITune.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="548" viewBox="0 0 880 548" role="img" aria-labelledby="title description">
+  <title id="title">Dynamo robotics serving topology</title>
+  <desc id="description">Robot clients send observations over OpenPI WebSocket with MessagePack. One frontend routes each session over Dynamo TCP to one of N policy replicas. Each replica pairs one scheduler with one runner. The scheduler batches compatible requests. Native runners accept gRPC with Protobuf. OpenPI-compatible servers accept WebSocket with MessagePack. Runners execute any model forward, enhanced with AITune.</desc>
   <defs>
-    <marker id="down" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-      <path d="M0 0 L10 5 L0 10Z" fill="#087465"/>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M1 1 9 5 1 9Z" fill="#476573"/>
     </marker>
-    <marker id="up" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-      <path d="M0 0 L10 5 L0 10Z" fill="#315b9c"/>
-    </marker>
+    <g id="scheduler">
+      <rect width="360" height="70" rx="9" fill="#fff" stroke="#a9c5bd"/>
+      <g fill="#398574">
+        <rect x="17" y="22" width="5" height="26" rx="2"/>
+        <rect x="25" y="22" width="5" height="26" rx="2"/>
+        <rect x="33" y="22" width="5" height="26" rx="2"/>
+      </g>
+      <text class="name" x="53" y="29">Scheduler</text>
+      <text class="body" x="53" y="53">Batches requests by deadline</text>
+    </g>
+    <g id="runner">
+      <rect width="360" height="84" rx="9" fill="#173f39"/>
+      <g fill="none" stroke="#8ad8bf" stroke-width="2">
+        <rect x="17" y="26" width="24" height="24" rx="3"/>
+        <rect x="23" y="32" width="12" height="12" rx="1"/>
+        <path d="M22 22v4m7-4v4m7-4v4m-14 24v4m7-4v4m7-4v4M13 31h4m-4 7h4m-4 7h4m24-14h4m-4 7h4m-4 7h4"/>
+      </g>
+      <text x="54" y="33" class="name" fill="#fff">Model runner</text>
+      <text x="54" y="60" class="body" fill="#d0f0e2">Any model forward, enhanced with AITune</text>
+    </g>
+    <g id="replica">
+      <rect width="396" height="320" rx="15" fill="#eff6f2" stroke="#abc8be" stroke-width="1.5"/>
+      <use href="#scheduler" x="18" y="49"/>
+      <path class="wire" d="M49 126v64" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+      <text x="70" y="151" class="link">Native · gRPC / Protobuf</text>
+      <text x="70" y="176" class="link">OpenPI · WebSocket / MessagePack</text>
+      <use href="#runner" x="18" y="203"/>
+    </g>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; }
+      .name, .body { fill: #173642; }
+      .name[fill] { fill: #fff; }
+      .body[fill] { fill: #d0f0e2; }
+      .name { font-size: 21px; font-weight: 700; }
+      .body { font-size: 14px; }
+      .link { font-size: 14px; fill: #345562; }
+      .wire { fill: none; stroke: #476573; stroke-width: 2; stroke-linejoin: round; }
+      .label { font-size: 16px; font-weight: 700; fill: #235d50; }
+    </style>
   </defs>
-  <rect width="720" height="452" rx="14" fill="#f3f6f7"/>
-  <g stroke="#889da9" fill="#ffffff">
-    <rect x="22" y="12" width="676" height="62" rx="9"/>
-    <rect x="22" y="129" width="676" height="62" rx="9"/>
-    <rect x="22" y="246" width="676" height="62" rx="9"/>
-    <rect x="22" y="363" width="676" height="76" rx="9" fill="#e1f4ee" stroke="#288372"/>
-  </g>
-  <g font-family="DejaVu Sans, sans-serif">
-    <g fill="#142e3a" font-size="21" font-weight="bold">
-      <text x="43" y="40">1. Robot client / environment</text>
-      <text x="43" y="157">2. Dynamo frontend</text>
-      <text x="43" y="274">3. Fleet scheduler</text>
-      <text x="43" y="395">4. Model runner</text>
-    </g>
-    <g fill="#344e5b" font-size="16">
-      <text x="43" y="62">Captures observations and executes buffered actions</text>
-      <text x="43" y="179">Accepts the client WebSocket and routes to a replica</text>
-      <text x="43" y="296">Checks deadlines and selects requests for dispatch</text>
-      <text x="43" y="421">Any model forward</text>
-    </g>
-    <rect x="418" y="378" width="259" height="44" rx="6" fill="#196357"/>
-    <text x="547" y="406" text-anchor="middle" fill="#fff" font-size="16" font-weight="bold">Enhanced with AITune</text>
-    <g fill="#065f53" font-size="15">
-      <text x="70" y="98">OpenPI WebSocket · MessagePack</text>
-      <text x="70" y="119">Observation + RTC handoff</text>
-      <text x="70" y="215">Dynamo request plane · TCP</text>
-      <text x="70" y="236">Request + remaining time</text>
-      <text x="70" y="332">Native: gRPC · Protobuf</text>
-      <text x="70" y="353">OpenPI: WebSocket · MessagePack</text>
-    </g>
-    <g fill="#264f8c" font-size="15">
-      <text x="438" y="98">OpenPI WebSocket · MessagePack</text>
-      <text x="438" y="119">Action chunk + tick range</text>
-      <text x="438" y="215">Dynamo response plane · TCP</text>
-      <text x="438" y="236">Result for this robot</text>
-      <text x="438" y="332">Native: gRPC · Protobuf</text>
-      <text x="438" y="353">OpenPI: WebSocket · MessagePack</text>
-    </g>
-  </g>
-  <g stroke="#087465" stroke-width="2.5" marker-end="url(#down)">
-    <path d="M51 74v50"/><path d="M51 191v50"/><path d="M51 308v50"/>
-  </g>
-  <g stroke="#315b9c" stroke-width="2.5" stroke-dasharray="4 3" marker-end="url(#up)">
-    <path d="M419 129V79"/><path d="M419 246v-50"/><path d="M419 363v-50"/>
-  </g>
+  <rect width="880" height="548" rx="16" fill="#fafcfb"/>
+  <rect x="28" y="23" width="242" height="79" rx="11" fill="#fff" stroke="#b3c2c8"/>
+  <text x="49" y="56" class="name">Robot clients</text>
+  <text x="49" y="82" class="body">Observe and execute actions</text>
+  <path class="wire" d="M276 71h223" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="388" y="44" class="link" text-anchor="middle">OpenPI WebSocket</text>
+  <text x="388" y="61" class="link" text-anchor="middle">MessagePack</text>
+  <rect x="505" y="23" width="347" height="79" rx="11" fill="#e7eef9" stroke="#9fb4d0"/>
+  <text x="526" y="56" class="name">Dynamo frontend</text>
+  <text x="526" y="82" class="body">Routes each session to one replica</text>
+
+  <path class="wire" d="M678 102v52H226v37" marker-end="url(#arrow)"/>
+  <path class="wire" d="M654 154v37" marker-end="url(#arrow)"/>
+  <circle cx="654" cy="154" r="3.5" fill="#476573"/>
+  <text x="433" y="143" class="link" text-anchor="middle">Dynamo request / response planes · TCP</text>
+
+  <use href="#replica" x="28" y="197"/>
+  <text x="47" y="229" class="label">Policy replica 1</text>
+  <use href="#replica" x="456" y="197"/>
+  <text x="475" y="229" class="label">Policy replica N</text>
 </svg>
