@@ -14,7 +14,6 @@ use dynamo_runtime::config::{
     is_truthy,
 };
 
-use crate::endpoint_type::EndpointType;
 use crate::reasoning_field::ReasoningField;
 
 /// Metrics naming controls for frontend-owned services.
@@ -210,39 +209,6 @@ fn default_reasoning_field() -> ReasoningField {
     }
 }
 
-/// Opt-in WebSocket routes for one directly connected OpenAI server.
-/// The upstream owns the application protocol for the lifetime of the socket.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirectWebSockets {
-    /// Normalized HTTP(S) API root, including the trailing `/v1/`.
-    pub api_root: String,
-    routes: Vec<(EndpointType, &'static str)>,
-}
-
-impl DirectWebSockets {
-    pub fn new(api_root: String, paths: &[impl AsRef<str>]) -> anyhow::Result<Self> {
-        const SUPPORTED: [(EndpointType, &str); 2] = [
-            (EndpointType::Realtime, "/v1/realtime"),
-            (EndpointType::Audios, "/v1/audio/speech/stream"),
-        ];
-        let mut routes = Vec::new();
-        for path in paths {
-            let path = path.as_ref();
-            let Some(route) = SUPPORTED.iter().find(|(_, allowed)| *allowed == path) else {
-                anyhow::bail!("Unsupported --direct-websocket path {path:?}");
-            };
-            if !routes.contains(route) {
-                routes.push(*route);
-            }
-        }
-        Ok(Self { api_root, routes })
-    }
-
-    pub fn routes(&self) -> &[(EndpointType, &'static str)] {
-        &self.routes
-    }
-}
-
 /// Frontend API behavior consumed by the HTTP service.
 ///
 /// Groups endpoint-surface and streaming-behavior settings that originate from
@@ -257,7 +223,7 @@ pub struct FrontendApiConfig {
     reasoning_field: ReasoningField,
     media_rejection: MediaRejectionConfig,
     chat_template_defaults: ChatTemplateDefaults,
-    direct_websockets: Option<DirectWebSockets>,
+    direct_websocket_api_root: Option<String>,
 }
 
 impl FrontendApiConfig {
@@ -274,7 +240,7 @@ impl FrontendApiConfig {
             reasoning_field,
             media_rejection: MediaRejectionConfig::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
-            direct_websockets: None,
+            direct_websocket_api_root: None,
         }
     }
 
@@ -295,7 +261,7 @@ impl FrontendApiConfig {
             reasoning_field,
             media_rejection: MediaRejectionConfig::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
-            direct_websockets: None,
+            direct_websocket_api_root: None,
         }
     }
 
@@ -367,12 +333,13 @@ impl FrontendApiConfig {
         self.media_rejection = media_rejection;
     }
 
-    pub fn direct_websockets(&self) -> Option<&DirectWebSockets> {
-        self.direct_websockets.as_ref()
+    /// Normalized HTTP(S) API root of the single upstream handling WebSocket sessions.
+    pub fn direct_websocket_api_root(&self) -> Option<&str> {
+        self.direct_websocket_api_root.as_deref()
     }
 
-    pub fn set_direct_websockets(&mut self, config: DirectWebSockets) {
-        self.direct_websockets = Some(config);
+    pub fn set_direct_websocket_api_root(&mut self, api_root: String) {
+        self.direct_websocket_api_root = Some(api_root);
     }
 
     pub fn chat_template_defaults(&self) -> &ChatTemplateDefaults {
@@ -393,7 +360,7 @@ impl Default for FrontendApiConfig {
             reasoning_field: default_reasoning_field(),
             media_rejection: Default::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
-            direct_websockets: None,
+            direct_websocket_api_root: None,
         }
     }
 }
@@ -424,15 +391,6 @@ impl ChatTemplateDefaults {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn direct_websocket_paths_are_allowlisted_and_registered_once() {
-        let root = "https://engine/v1/";
-        let speech = "/v1/audio/speech/stream";
-        let config = DirectWebSockets::new(root.into(), &[speech, speech]).unwrap();
-        assert_eq!(config.routes(), &[(EndpointType::Audios, speech)]);
-        assert!(DirectWebSockets::new(root.into(), &["/v1/realtime/"]).is_err());
-    }
 
     #[test]
     fn optional_flags_return_none_when_all_values_are_unspecified() {

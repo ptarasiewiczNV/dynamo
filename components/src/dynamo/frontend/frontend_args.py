@@ -35,7 +35,6 @@ from dynamo.common.configuration.utils import (
 
 from . import __version__
 
-_DIRECT_WEBSOCKET_PATHS = ("/v1/realtime", "/v1/audio/speech/stream")
 _U32_MAX = 2**32 - 1
 _MAX_SESSION_AFFINITY_TTL_SECS = 31_536_000
 
@@ -244,7 +243,6 @@ class FrontendConfig(RouterConfigBase, KvRouterConfigBase, AisPerfConfigBase):
     request_plane: str
     direct: bool
     direct_backend: str
-    direct_websockets: list[str]
     engine_urls: list[str]
     response_plane: Optional[str] = None
     event_plane: Optional[str] = None
@@ -343,17 +341,6 @@ class FrontendConfig(RouterConfigBase, KvRouterConfigBase, AisPerfConfigBase):
             raise ValueError(
                 f"--migration-limit must be between 0 and {_U32_MAX} (0=disabled)"
             )
-        if self.direct_websockets:
-            if not self.direct or self.direct_backend != "openai":
-                raise ValueError(
-                    "--direct-websocket requires --direct --direct-backend openai"
-                )
-            if len(self.engine_urls) != 1:
-                raise ValueError("--direct-websocket requires exactly one --engine-url")
-            # argparse only checks choices supplied on the command line.
-            for path in self.direct_websockets:
-                if path not in _DIRECT_WEBSOCKET_PATHS:
-                    raise ValueError(f"Unsupported --direct-websocket path {path!r}")
         if self.direct:
             if not self.engine_urls:
                 raise ValueError("--direct requires at least one --engine-url")
@@ -857,22 +844,6 @@ class FrontendArgGroup(ArgGroup):
                 "with --grpc-port and --incremental-streaming-output. Direct mode does not "
                 "accept other native gRPC engines (LPX, Triton, TensorRT-LLM "
                 "and vLLM). An unknown type fails startup with the list of accepted ones."
-            ),
-            env=self.env,
-        )
-        add_argument(
-            g,
-            flag_name="--direct-websocket",
-            env_var="DYN_DIRECT_WEBSOCKETS",
-            default=[],
-            dest="direct_websockets",
-            action=_ReplaceEnvList,
-            choices=_DIRECT_WEBSOCKET_PATHS,
-            help=(
-                "Forward a WebSocket route directly to one OpenAI server. "
-                "Requires --direct --direct-backend openai and exactly one --engine-url. "
-                "Repeat for both routes. Command-line values replace the whitespace-separated "
-                "paths in DYN_DIRECT_WEBSOCKETS."
             ),
             env=self.env,
         )

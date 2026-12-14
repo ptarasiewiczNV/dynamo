@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Opt-in, direct OpenAI WebSockets. The backend owns session setup and all
+//! Direct OpenAI WebSockets. The backend owns session setup and all
 //! application events, including any greeting sent before the first request.
 
 use std::{sync::Arc, time::Duration};
@@ -13,7 +13,7 @@ use axum::{
     response::Response,
     routing::get,
 };
-use dynamo_model_card::{endpoint_type::EndpointType, frontend_config::DirectWebSockets};
+use dynamo_model_card::endpoint_type::EndpointType;
 use reqwest::Url;
 use tokio_tungstenite::{Connector, connect_async_tls_with_config, tungstenite::Error as WsError};
 
@@ -30,12 +30,9 @@ struct Target {
 
 pub(in crate::http::service) fn routes(
     state: &Arc<ServiceState>,
-    config: Option<&DirectWebSockets>,
+    api_root: &str,
 ) -> anyhow::Result<Vec<(EndpointType, Vec<RouteDoc>, Router)>> {
-    let Some(config) = config else {
-        return Ok(Vec::new());
-    };
-    let mut root = Url::parse(&config.api_root)?;
+    let mut root = Url::parse(api_root)?;
     let (scheme, connector) = match root.scheme() {
         "http" => ("ws", Connector::Plain),
         "https" => {
@@ -55,7 +52,10 @@ pub(in crate::http::service) fn routes(
     root.set_scheme(scheme)
         .map_err(|_| anyhow::anyhow!("invalid WebSocket engine URL"))?;
     let mut routes = Vec::new();
-    for &(endpoint, path) in config.routes() {
+    for (endpoint, path) in [
+        (EndpointType::Realtime, "/v1/realtime"),
+        (EndpointType::Audios, "/v1/audio/speech/stream"),
+    ] {
         let target = Arc::new(Target {
             state: state.clone(),
             url: root.join(path)?,

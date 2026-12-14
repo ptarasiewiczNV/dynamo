@@ -1114,14 +1114,13 @@ async fn least_loaded_routes_action_sessions_to_idle_policy_until_active_session
 async fn openai_frontend(
     routes: axum::Router,
     endpoints: &[EndpointType],
-    websocket_paths: &[&str],
 ) -> (
     u16,
     DistributedRuntime,
     tokio::task::JoinHandle<anyhow::Result<()>>,
 ) {
     use axum::{Json, routing::get};
-    use dynamo_model_card::frontend_config::{DirectWebSockets, FrontendApiConfig};
+    use dynamo_model_card::frontend_config::FrontendApiConfig;
     use serde_json::json;
     use tokio::net::TcpListener;
 
@@ -1134,11 +1133,7 @@ async fn openai_frontend(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut api = FrontendApiConfig::default();
-    if !websocket_paths.is_empty() {
-        api.set_direct_websockets(
-            DirectWebSockets::new(format!("{url}/v1/"), websocket_paths).unwrap(),
-        );
-    }
+    api.set_direct_websocket_api_root(format!("{url}/v1/"));
     let service = HttpService::builder()
         .port(port)
         .frontend_api_config(api)
@@ -1233,7 +1228,7 @@ async fn openai_direct_routes_chat_completions_and_speech() {
         EndpointType::Completion,
         EndpointType::Audios,
     ];
-    let (port, drt, server) = openai_frontend(routes, &endpoints, &[]).await;
+    let (port, drt, server) = openai_frontend(routes, &endpoints).await;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -1280,7 +1275,7 @@ async fn openai_direct_routes_chat_completions_and_speech() {
 #[tokio::test]
 async fn openai_direct_reports_missing_upstream_route() {
     let (port, drt, server) =
-        openai_frontend(axum::Router::new(), &[EndpointType::Completion], &[]).await;
+        openai_frontend(axum::Router::new(), &[EndpointType::Completion]).await;
     let response = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/v1/completions"))
         .timeout(Duration::from_secs(10))
@@ -1309,9 +1304,7 @@ mod direct_websockets {
     };
     use tokio_tungstenite::{
         connect_async,
-        tungstenite::{
-            Error as WsError, client::IntoClientRequest, protocol::frame::coding::CloseCode,
-        },
+        tungstenite::{client::IntoClientRequest, protocol::frame::coding::CloseCode},
     };
 
     const REALTIME: &str = "/v1/realtime";
@@ -1345,7 +1338,7 @@ mod direct_websockets {
                 },
             ),
         );
-        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Chat], &[REALTIME]).await;
+        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Chat]).await;
         tokio::time::timeout(Duration::from_secs(10), async {
             let mut request = format!("ws://127.0.0.1:{port}/v1/realtime?{QUERY}")
                 .into_client_request()
@@ -1403,7 +1396,7 @@ mod direct_websockets {
                 })
             }),
         );
-        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Audios], &[SPEECH]).await;
+        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Audios]).await;
         tokio::time::timeout(Duration::from_secs(10), async {
             let (mut client, _) =
                 connect_async(format!("ws://127.0.0.1:{port}/v1/audio/speech/stream"))
@@ -1429,32 +1422,6 @@ mod direct_websockets {
     }
 
     #[tokio::test]
-    async fn websocket_routes_are_independently_opt_in() {
-        for enabled in [&[][..], &[REALTIME], &[SPEECH], &[REALTIME, SPEECH]] {
-            let routes = Router::new().fallback(|| async { StatusCode::FORBIDDEN });
-            let (port, drt, server) =
-                openai_frontend(routes, &[EndpointType::Chat, EndpointType::Audios], enabled).await;
-            for path in [REALTIME, SPEECH] {
-                let expected = if enabled.contains(&path) {
-                    StatusCode::FORBIDDEN
-                } else {
-                    StatusCode::NOT_FOUND
-                };
-                let url = format!("ws://127.0.0.1:{port}{path}");
-                let result = tokio::time::timeout(Duration::from_secs(10), connect_async(&url))
-                    .await
-                    .unwrap();
-                let Err(WsError::Http(response)) = result else {
-                    panic!("expected HTTP {expected} for {url}");
-                };
-                assert_eq!(response.status(), expected, "{url}");
-            }
-            drt.shutdown();
-            server.await.unwrap().unwrap();
-        }
-    }
-
-    #[tokio::test]
     async fn handshake_refusals_keep_status_but_hide_upstream_details() {
         let routes = Router::new().route(
             REALTIME,
@@ -1466,8 +1433,7 @@ mod direct_websockets {
                 )
             }),
         );
-        let (port, drt, server) =
-            openai_frontend(routes, &[EndpointType::Chat], &[REALTIME, SPEECH]).await;
+        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Chat]).await;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()

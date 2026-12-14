@@ -3373,7 +3373,6 @@ class EntrypointArgs:
         default_chat_template_kwargs: Optional[Mapping[str, Any]] = None,
         direct_backend: Optional[str] = None,
         engine_urls: Optional[List[str]] = None,
-        direct_websockets: Optional[List[str]] = None,
         native_tool_call_parser: Optional[str] = None,
         native_reasoning_parser: Optional[str] = None,
     ) -> None:
@@ -3424,8 +3423,6 @@ class EntrypointArgs:
                 mode, where the dynamic engine serves the external engines listed in
                 engine_urls instead of discovered workers. An unknown type, or one
                 that does not support direct mode, raises ValueError
-            direct_websockets: WebSocket paths to forward to a single direct OpenAI server.
-                Accepts /v1/realtime and /v1/audio/speech/stream.
             engine_urls: Engine endpoints in --direct mode, one per OpenAI server, SGLang node,
                 where each engine reports its own role, or one per policy-scheduler replica
             native_tool_call_parser: Tool call parser override for the native chat processor

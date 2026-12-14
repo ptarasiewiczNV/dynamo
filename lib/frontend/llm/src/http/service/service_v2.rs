@@ -1834,20 +1834,16 @@ impl HttpServiceConfigBuilder {
             (transcriptions_docs, transcriptions_route),
         );
         endpoint_routes.insert(EndpointType::Actions, (actions_docs, actions_route));
-        // A direct WebSocket checks upstream readiness instead of the typed engine flag.
-        let mut routes = super::websocket::direct::routes(
-            &state,
-            state.frontend_api_config.direct_websockets(),
-        )?;
-        if !routes
-            .iter()
-            .any(|(endpoint, _, _)| *endpoint == EndpointType::Realtime)
-        {
-            endpoint_routes.insert(
-                EndpointType::Realtime,
-                super::realtime::realtime_router(state.clone(), None),
-            );
-        }
+        let mut routes =
+            if let Some(api_root) = state.frontend_api_config.direct_websocket_api_root() {
+                super::websocket::direct::routes(&state, api_root)?
+            } else {
+                endpoint_routes.insert(
+                    EndpointType::Realtime,
+                    super::realtime::realtime_router(state.clone(), None),
+                );
+                Vec::new()
+            };
         endpoint_routes.insert(EndpointType::Responses, (responses_docs, responses_route));
 
         if enable_batch_endpoints {

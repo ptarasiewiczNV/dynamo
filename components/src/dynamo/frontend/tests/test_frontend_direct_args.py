@@ -16,7 +16,6 @@ def clear_direct_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "DYN_DIRECT",
         "DYN_DIRECT_BACKEND",
-        "DYN_DIRECT_WEBSOCKETS",
         "DYN_ENGINE_URLS",
         "DYN_INTERACTIVE",
         "DYN_KSERVE_GRPC_SERVER",
@@ -189,75 +188,3 @@ def test_openai_direct_uses_upstream_model_id() -> None:
     )
     with pytest.raises(ValueError, match="--model-name"):
         parse_frontend_config([*args, "--model-name", "override"])
-
-
-def test_direct_websocket_flags_replace_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    args = ["--direct", "--direct-backend", "openai", "--engine-url", "https://a"]
-    assert parse_frontend_config(args).direct_websockets == []
-    paths = ["/v1/realtime", "/v1/audio/speech/stream"]
-    monkeypatch.setenv("DYN_DIRECT_WEBSOCKETS", "  \t".join(paths))
-    assert parse_frontend_config(args).direct_websockets == paths
-    first = [*args, "--direct-websocket", paths[0]]
-    assert parse_frontend_config(first).direct_websockets == paths[:1]
-    both = parse_frontend_config([*first, "--direct-websocket", paths[1]])
-    assert both.direct_websockets == paths
-
-
-def test_direct_websocket_rejects_unknown_paths(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    args = ["--direct", "--direct-backend", "openai", "--engine-url", "https://a"]
-    with pytest.raises(SystemExit):
-        parse_frontend_config([*args, "--direct-websocket", "/v1/realtime/"])
-    monkeypatch.setenv("DYN_DIRECT_WEBSOCKETS", "/v1/realtime /v1/unknown")
-    with pytest.raises(ValueError, match="Unsupported --direct-websocket path"):
-        parse_frontend_config(args)
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        [],
-        ["--direct", "--engine-url", "http://a"],
-        ["--direct", "--direct-backend", "openai"],
-        [
-            "--direct",
-            "--direct-backend",
-            "openai",
-            "--engine-url",
-            "http://a",
-            "--engine-url",
-            "http://b",
-        ],
-    ],
-)
-def test_direct_websocket_needs_one_direct_openai_server(args: list[str]) -> None:
-    with pytest.raises(ValueError, match="--direct-websocket requires"):
-        parse_frontend_config([*args, "--direct-websocket", "/v1/realtime"])
-
-
-def test_entrypoint_validates_direct_websockets_without_cli() -> None:
-    paths = ["/v1/realtime", "/v1/audio/speech/stream"]
-    urls = ["https://a"]
-    EntrypointArgs(
-        EngineType.Dynamic,
-        direct_backend="openai",
-        engine_urls=urls,
-        direct_websockets=paths,
-    )
-    for backend, servers, selected in [
-        (None, urls, paths),
-        ("sglang", ["http://a:30001"], paths),
-        ("openai", [], paths),
-        ("openai", [*urls, "https://b"], paths),
-        ("openai", urls, ["/v1/unknown"]),
-    ]:
-        with pytest.raises(ValueError, match="--direct-websocket"):
-            EntrypointArgs(
-                EngineType.Dynamic,
-                direct_backend=backend,
-                engine_urls=servers,
-                direct_websockets=selected,
-            )
