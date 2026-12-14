@@ -731,6 +731,27 @@ impl EntrypointArgs {
             ));
         }
 
+        let direct = if let Some(backend) = direct_backend {
+            let factory = resolve_direct_backend(&backend).map_err(PyValueError::new_err)?;
+            let specs = direct_engine_specs(&backend, &engine_urls.unwrap_or_default())
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            // A WebSocket session can start before the client sends a model name.
+            if matches!(engine_type, EngineType::Dynamic)
+                && backend == "openai"
+                && let [engine] = specs.as_slice()
+            {
+                frontend_api_config
+                    .get_or_insert_with(FrontendApiConfig::default)
+                    .set_direct_websocket_api_root(engine.url.clone());
+            }
+            Some(DirectEngines {
+                backend: factory,
+                specs,
+            })
+        } else {
+            None
+        };
+
         Ok(EntrypointArgs {
             engine_type,
             model_path,
@@ -763,18 +784,7 @@ impl EntrypointArgs {
             migration_max_seq_len,
             chat_engine_factory,
             ais_perf_config,
-            direct: direct_backend
-                .map(|backend| {
-                    let factory =
-                        resolve_direct_backend(&backend).map_err(PyValueError::new_err)?;
-                    let specs = direct_engine_specs(&backend, &engine_urls.unwrap_or_default())
-                        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                    Ok::<_, PyErr>(DirectEngines {
-                        backend: factory,
-                        specs,
-                    })
-                })
-                .transpose()?,
+            direct,
         })
     }
 }

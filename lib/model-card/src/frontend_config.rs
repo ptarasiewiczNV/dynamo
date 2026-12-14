@@ -223,6 +223,7 @@ pub struct FrontendApiConfig {
     reasoning_field: ReasoningField,
     media_rejection: MediaRejectionConfig,
     chat_template_defaults: ChatTemplateDefaults,
+    direct_websocket_api_root: Option<String>,
 }
 
 impl FrontendApiConfig {
@@ -239,6 +240,7 @@ impl FrontendApiConfig {
             reasoning_field,
             media_rejection: MediaRejectionConfig::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
+            direct_websocket_api_root: None,
         }
     }
 
@@ -259,6 +261,7 @@ impl FrontendApiConfig {
             reasoning_field,
             media_rejection: MediaRejectionConfig::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
+            direct_websocket_api_root: None,
         }
     }
 
@@ -330,6 +333,15 @@ impl FrontendApiConfig {
         self.media_rejection = media_rejection;
     }
 
+    /// Normalized HTTP(S) API root of the single upstream handling WebSocket sessions.
+    pub fn direct_websocket_api_root(&self) -> Option<&str> {
+        self.direct_websocket_api_root.as_deref()
+    }
+
+    pub fn set_direct_websocket_api_root(&mut self, api_root: String) {
+        self.direct_websocket_api_root = Some(api_root);
+    }
+
     pub fn chat_template_defaults(&self) -> &ChatTemplateDefaults {
         &self.chat_template_defaults
     }
@@ -348,6 +360,7 @@ impl Default for FrontendApiConfig {
             reasoning_field: default_reasoning_field(),
             media_rejection: Default::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
+            direct_websocket_api_root: None,
         }
     }
 }

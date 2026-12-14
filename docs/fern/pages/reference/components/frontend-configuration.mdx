@@ -951,6 +951,27 @@ the [sidecar support notes](https://github.com/ai-dynamo/dynamo/blob/main/lib/si
   Choose round-robin, random, or least-loaded routing. KV routing and disaggregated
   serving are unavailable for this plugin.
 
+  With one `--engine-url`, Dynamo also relays two WebSocket routes automatically.
+  With multiple URLs, only HTTP routing is available for this backend.
+
+  - `/v1/realtime` lets the server start the session and send the initial greeting.
+    Clients must use the server's event format and audio sample rate.
+  - `/v1/audio/speech/stream` accepts streaming text input and returns binary audio.
+
+  Dynamo opens one upstream WebSocket per client, using WS for HTTP and WSS for
+  HTTPS. It forwards the query string and relays text and binary messages in both
+  directions. Each connection handles its own handshake, ping, and pong. Dynamo
+  does not forward client headers (including authorization and cookies) or
+  negotiate subprotocols. Keep secrets out of the query string because request
+  traces can include the full URI.
+
+  The upstream controls model access. The relay skips Dynamo event validation,
+  media processing, and session migration. Dynamo connects to the upstream
+  before accepting the client upgrade. If the upstream rejects the handshake,
+  Dynamo preserves HTTP 4xx, 501, and 503 status codes and sends a local error
+  message. Connection failures return 502. A handshake that takes longer than
+  10 seconds returns 504.
+
   The experimental `policy-scheduler` plugin serves OpenPI clients at
   `/v1/realtime/robot/openpi?model=<name>`. Each `--engine-url` is one replica implementing
   `robotics.scheduler.v1.PolicyScheduler` over plaintext gRPC and registers under the model name

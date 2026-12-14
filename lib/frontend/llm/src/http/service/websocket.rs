@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+pub(super) mod direct;
+mod relay;
+
 use std::{sync::Arc, time::Duration};
 
 use axum::{
