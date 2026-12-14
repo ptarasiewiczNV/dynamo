@@ -14,7 +14,8 @@
 //! adapter in-process.
 //!
 //! The host drives any [`EngineKind`] it can dispatch to: an [`LLMEngine`](crate::LLMEngine)
-//! through the token pipeline, and an experimental
+//! through the token pipeline, an experimental [`OmniEngine`](crate::experimental::omni::OmniEngine)
+//! through typed HTTP routers and bidirectional session routing, and an experimental
 //! [`ActionEngine`](crate::experimental::actions::ActionEngine) through
 //! one bidirectional stream of opaque frames per session. A [`RawEngine`](crate::RawEngine)
 //! is not served in direct mode yet.
@@ -23,6 +24,8 @@
 //! discovery and is probed again until it serves, then registered again. An
 //! engine whose configuration this frontend rejects is logged as an error and
 //! not probed again.
+
+mod omni;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -43,8 +46,8 @@ use dynamo_runtime::discovery::DiscoveryInstance;
 use dynamo_runtime::pipeline::network::StreamPrologueError;
 use dynamo_runtime::pipeline::network::egress::addressed_router::pre_stream_failure_error;
 use dynamo_runtime::pipeline::{
-    AddressedRequest, AsyncEngine, AsyncEngineContextProvider, Context, Error, ManyIn, ManyOut,
-    ResponseStream, SingleIn, StreamingDispatch,
+    AddressedRequest, AsyncEngine, AsyncEngineContext, AsyncEngineContextProvider, Context, Data,
+    Error, ManyIn, ManyOut, ResponseStream, SingleIn, StreamingDispatch,
 };
 use dynamo_runtime::protocols::annotated::Annotated;
 use futures::future::BoxFuture;
@@ -134,6 +137,7 @@ impl DirectEngineOptions {
 /// request was routed to.
 #[derive(Default)]
 pub struct DirectDispatch {
+    omni: Arc<omni::OmniDispatch>,
     adapters: parking_lot::RwLock<HashMap<u64, Arc<EngineAdapter>>>,
     /// Action engines, which serve their sessions without an adapter.
     actions: parking_lot::RwLock<HashMap<u64, Arc<dyn ActionEngine>>>,
@@ -158,66 +162,25 @@ impl StreamingDispatch<PreprocessedRequest, Annotated<LLMEngineOutput>> for Dire
         &self,
         request: SingleIn<AddressedRequest<PreprocessedRequest>>,
     ) -> Result<ManyOut<Annotated<LLMEngineOutput>>, Error> {
-        let (addressed, context) = request.transfer(());
+        let (addressed, context) = request.into_parts();
         let establish_timeout = addressed.establish_timeout();
         let (request, _, instance) = addressed.into_parts();
-        let instance_id = instance
-            .ok_or_else(|| {
-                error(
-                    ErrorType::CannotConnect,
-                    "direct dispatch needs the routed instance",
-                )
-            })?
-            .id();
-        let adapter = self
-            .adapters
-            .read()
-            .get(&instance_id)
-            .cloned()
-            .ok_or_else(|| {
-                error(
-                    ErrorType::CannotConnect,
-                    format!("engine {instance_id} is not serving"),
-                )
-            })?;
+        let (instance_id, adapter) = routed_engine(&self.adapters, instance)?;
         // As on the request plane: the engine has this long to open its
         // response stream, and a failure before the stream reports the engine
         // down, so a retry does not pick it again.
         let engine_context = context.context();
         let setup = adapter.generate(Context::rejoin(request, context));
-        let stream = match establish_timeout {
-            Some(timeout) => tokio::time::timeout(timeout, setup).await.map_err(|_| {
-                tracing::warn!(
-                    request_id = engine_context.id(),
-                    instance_id,
-                    timeout_secs = timeout.as_secs_f64(),
-                    "engine did not establish its response stream before the timeout"
-                );
-                error(
-                    ErrorType::ResponseTimeout,
-                    format!(
-                        "engine {instance_id} did not establish its response stream within {timeout:?}"
-                    ),
-                )
-            })?,
-            None => setup.await,
-        };
-        match stream {
-            Ok(stream) => Ok(stream),
-            // The client went away, not the engine: end the stream, as the
-            // request plane does, instead of reporting the engine down.
-            Err(_) if engine_context.is_stopped() || engine_context.is_killed() => Ok(
-                ResponseStream::new(Box::pin(futures::stream::empty()), engine_context),
-            ),
-            Err(setup_error) => {
-                let engine_error: &(dyn std::error::Error + 'static) = setup_error.as_ref();
-                Err(pre_stream_failure_error(StreamPrologueError::new(
-                    setup_error.to_string(),
-                    DynamoError::from(engine_error),
-                ))
-                .into())
-            }
-        }
+        establish(
+            instance_id,
+            establish_timeout,
+            engine_context,
+            setup,
+            |failure| {
+                pre_stream_failure_error(StreamPrologueError::new(failure.to_string(), failure))
+            },
+        )
+        .await
     }
 
     async fn generate_bidirectional(
@@ -231,6 +194,65 @@ impl StreamingDispatch<PreprocessedRequest, Annotated<LLMEngineOutput>> for Dire
             "engines dialed directly take unary requests only",
         )
         .into())
+    }
+}
+
+fn routed_engine<E: ?Sized>(
+    engines: &parking_lot::RwLock<HashMap<u64, Arc<E>>>,
+    instance: Option<Instance>,
+) -> Result<(u64, Arc<E>), DynamoError> {
+    let id = instance
+        .ok_or_else(|| {
+            error(
+                ErrorType::CannotConnect,
+                "direct dispatch needs the routed instance",
+            )
+        })?
+        .id();
+    let engine = engines.read().get(&id).cloned().ok_or_else(|| {
+        error(
+            ErrorType::CannotConnect,
+            format!("engine {id} is not serving"),
+        )
+    })?;
+    Ok((id, engine))
+}
+
+async fn establish<T: Data>(
+    instance_id: u64,
+    establish_timeout: Option<Duration>,
+    engine_context: Arc<dyn AsyncEngineContext>,
+    setup: impl Future<Output = Result<ManyOut<T>, Error>>,
+    map_failure: fn(DynamoError) -> DynamoError,
+) -> Result<ManyOut<T>, Error> {
+    let stream = match establish_timeout {
+        Some(timeout) => tokio::time::timeout(timeout, setup).await.map_err(|_| {
+            tracing::warn!(
+                request_id = engine_context.id(),
+                instance_id,
+                timeout_secs = timeout.as_secs_f64(),
+                "engine did not establish its response stream before the timeout"
+            );
+            error(
+                ErrorType::ResponseTimeout,
+                format!(
+                    "engine {instance_id} did not establish its response stream within {timeout:?}"
+                ),
+            )
+        })?,
+        None => setup.await,
+    };
+    match stream {
+        Ok(stream) => Ok(stream),
+        // The client went away, not the engine: end the stream, as the
+        // request plane does, instead of reporting the engine down.
+        Err(_) if engine_context.is_stopped() || engine_context.is_killed() => Ok(
+            ResponseStream::new(Box::pin(futures::stream::empty()), engine_context),
+        ),
+        Err(setup_error) => {
+            let engine_error: &(dyn std::error::Error + 'static) = setup_error.as_ref();
+            Err(map_failure(DynamoError::from(engine_error)).into())
+        }
     }
 }
 
@@ -275,7 +297,7 @@ impl StreamingDispatch<ActionFrame, ActionResponse> for DirectDispatch {
                 Box::pin(futures::stream::empty()),
                 session,
             )),
-            Err(setup_error) => Err(action_session_open_error(setup_error).into()),
+            Err(setup_error) => Err(engine_open_error(setup_error).into()),
         }
     }
 }
@@ -356,6 +378,7 @@ async fn serve_engines(
     drt.register_direct_dispatch::<PreprocessedRequest, Annotated<LLMEngineOutput>>(
         dispatch.clone(),
     )
+    .and_then(|()| dispatch.omni.register(drt))
     .and_then(|()| drt.register_direct_dispatch::<ActionFrame, ActionResponse>(dispatch.clone()))
     .map_err(|register_error| {
         error(
@@ -456,6 +479,13 @@ impl DirectEngineHost {
                     .write()
                     .insert(self.instance_id, action.clone());
             }
+            EngineKind::Omni(engine) => {
+                self.dispatch
+                    .omni
+                    .engines
+                    .write()
+                    .insert(self.instance_id, engine.clone());
+            }
             // `validate_direct_engine` rejected it before `start`.
             EngineKind::Raw(_) => {}
         }
@@ -499,6 +529,9 @@ impl DirectEngineHost {
         match &hosted.engine {
             EngineKind::Llm(_) => {
                 self.dispatch.adapters.write().remove(&self.instance_id);
+            }
+            EngineKind::Omni(_) => {
+                self.dispatch.omni.engines.write().remove(&self.instance_id);
             }
             EngineKind::Action(_) => {
                 self.dispatch.actions.write().remove(&self.instance_id);
@@ -620,6 +653,19 @@ impl DirectEngineHost {
             config.model_name = engine_config.model.clone();
         }
         let card = match engine {
+            EngineKind::Omni(_) => {
+                let mut card = build_local_model(&config, engine_config, true, None)
+                    .await?
+                    .into_card();
+                card.model_type = resolve_model_type(&config)?;
+                card.runtime_config.runtime_data.insert(
+                    dynamo_frontend_protocols::experimental::omni::SESSION_CAPABILITY.into(),
+                    serde_json::Value::Bool(true),
+                );
+                card.model_input = ModelInput::Text;
+                card.worker_type = Some(WorkerType::Aggregated);
+                card
+            }
             EngineKind::Action(_) => {
                 // An action policy has no LLM artifacts for Dynamo to fetch,
                 // and serves its sessions as one aggregated worker.
@@ -712,6 +758,7 @@ fn validate_direct_engine(engine: &EngineKind, config: &WorkerConfig) -> Result<
             ))
         }
         EngineKind::Action(_) => Ok(()),
+        EngineKind::Omni(_) => omni::validate(config),
         EngineKind::Raw(_) => Err(error(
             ErrorType::Backend(BackendError::InvalidArgument),
             "a RawEngine is not served in direct mode",
@@ -910,7 +957,7 @@ const UNCLASSIFIED_REASON: &str = "runtime.unclassified";
 /// has engines type their errors. A canonical class is top-level whatever its
 /// reason: `Unavailable` with `backend.cannot_connect` passes unchanged, and
 /// the router does not report an instance down for it.
-fn action_session_open_error(setup_error: DynamoError) -> DynamoError {
+fn engine_open_error(setup_error: DynamoError) -> DynamoError {
     // Read once: `error_type` checks the error's class against its reason.
     let engine_type = setup_error.error_type();
     let unclassified = matches!(

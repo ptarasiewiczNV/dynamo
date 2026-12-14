@@ -90,6 +90,7 @@ fn audio_response(
         progress: 100,
         created: 0,
         data: vec![AudioData {
+            bytes: None,
             output_format: output_format.to_string(),
             url: None,
             b64_json: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),

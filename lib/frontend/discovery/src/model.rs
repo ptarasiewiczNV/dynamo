@@ -819,6 +819,13 @@ impl Model {
             .ok_or_else(|| self.engine_error(self.has_action_engine()))
     }
 
+    /// Select a ready worker set for the whole native session.
+    pub fn omni_session_engine(
+        &self,
+    ) -> Option<crate::types::experimental::omni::OmniSessionEngine> {
+        self.select_worker_set_with(|ws| ws.omni_engine.clone())
+    }
+
     pub fn get_realtime_engine(&self) -> Result<RealtimeBidirectionalEngine, ModelManagerError> {
         self.select_worker_set_with(|ws| ws.realtime_engine.clone())
             .ok_or_else(|| self.engine_error(self.has_realtime_engine()))
