@@ -589,6 +589,8 @@ async def async_main():
     if config.direct:
         kwargs["direct_backend"] = config.direct_backend
         kwargs["engine_urls"] = config.engine_urls
+        if config.direct_websockets:
+            kwargs["direct_websockets"] = config.direct_websockets
 
     e = EntrypointArgs(EngineType.Dynamic, **kwargs)
     engine = await make_engine(runtime, e)

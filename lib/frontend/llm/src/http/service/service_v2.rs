@@ -1814,7 +1814,6 @@ impl HttpServiceConfigBuilder {
         let (audios_docs, audios_route) = super::openai::audios_router(state.clone(), None);
         let (transcriptions_docs, transcriptions_route) =
             super::transcriptions::transcriptions_router(state.clone(), None);
-        let (realtime_docs, realtime_route) = super::realtime::realtime_router(state.clone(), None);
         let (actions_docs, actions_route) = super::openpi::robot_openpi_router(state.clone());
         let (responses_docs, responses_route) = super::openai::responses_router(
             state.clone(),
@@ -1836,7 +1835,27 @@ impl HttpServiceConfigBuilder {
             (transcriptions_docs, transcriptions_route),
         );
         endpoint_routes.insert(EndpointType::Actions, (actions_docs, actions_route));
-        endpoint_routes.insert(EndpointType::Realtime, (realtime_docs, realtime_route));
+        // Passthrough routes have their own readiness check. The HTTP model
+        // does not advertise a typed Dynamo realtime engine.
+        let sockets = state.frontend_api_config.direct_websockets();
+        if let Some(target) = sockets.filter(|s| s.realtime) {
+            let (docs, route) =
+                super::websocket::direct::router(state.clone(), &target.api_root, "/v1/realtime")?;
+            routes.push((EndpointType::Realtime, docs, route));
+        } else {
+            endpoint_routes.insert(
+                EndpointType::Realtime,
+                super::realtime::realtime_router(state.clone(), None),
+            );
+        }
+        if let Some(target) = sockets.filter(|s| s.speech) {
+            let (docs, route) = super::websocket::direct::router(
+                state.clone(),
+                &target.api_root,
+                "/v1/audio/speech/stream",
+            )?;
+            routes.push((EndpointType::Audios, docs, route));
+        }
         endpoint_routes.insert(EndpointType::Responses, (responses_docs, responses_route));
 
         if enable_batch_endpoints {

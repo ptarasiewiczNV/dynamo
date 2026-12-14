@@ -109,7 +109,9 @@ tokio-rustls = { workspace = true }
 # Keep on the tungstenite that axum's `ws` feature resolves to. openpi.rs downcasts
 # axum's WebSocket error to this crate's `tungstenite::Error` to answer an oversized frame
 # with 1009; with two tungstenite versions in the build the downcast never matches.
-tokio-tungstenite = "0.26"
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+rustls = { workspace = true }
+webpki-roots = "1"
 tower-http = { workspace = true, features = ["decompression-zstd"] }
 tower = { workspace = true }
 utoipa = { version = "5.3", features = ["axum_extras", "rc_schema", "preserve_order"] }
@@ -148,7 +150,6 @@ zmq = { workspace = true }
 hf-hub = { workspace = true, features = ["tokio", "rustls-tls", "ureq"] }
 reqwest = { workspace = true, features = ["http2"] }
 rcgen = { workspace = true }
-rustls = { workspace = true }
 rstest = "0.18.2"
 serial_test = "3"
 temp-env = { version = "0.3.6", features = ["async_closure"] }

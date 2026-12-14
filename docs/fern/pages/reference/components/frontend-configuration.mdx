@@ -1002,6 +1002,49 @@ the [sidecar support notes](https://github.com/ai-dynamo/dynamo/blob/main/lib/si
   Environment variable: `DYN_DIRECT_BACKEND`
 </ParamField>
 
+<ParamField path="--direct-websocket" type="string" default="[]">
+  Enable WebSocket passthrough to one OpenAI-compatible server. Requires
+  `--direct --direct-backend openai` and exactly one `--engine-url`.
+  Repeat the flag to enable both paths if your server supports them.
+
+  - `/v1/realtime` lets the upstream own the realtime session, including its initial
+    greeting. Clients must use the upstream's event format and audio sample rate.
+  - `/v1/audio/speech/stream` forwards streaming text input and binary audio output
+    to and from a speech server such as vLLM-Omni.
+
+  For example, to serve both completed audio clips through chat and streaming audio
+  through a realtime-capable server on port 8001, run the following command.
+
+  ```bash
+  python -m dynamo.frontend --direct --direct-backend openai \
+    --engine-url http://127.0.0.1:8001 \
+    --direct-websocket /v1/realtime
+  ```
+
+  To accept streaming text input in addition to complete HTTP speech requests,
+  enable the speech WebSocket route.
+
+  ```bash
+  python -m dynamo.frontend --direct --direct-backend openai \
+    --engine-url http://127.0.0.1:8001 \
+    --direct-websocket /v1/audio/speech/stream
+  ```
+
+  Dynamo opens one upstream WebSocket per client, using WS for HTTP and WSS for
+  HTTPS. It forwards the query string and text and binary messages. Each connection
+  handles its own handshake, ping, and pong. Dynamo does not forward the client's
+  HTTP headers (including authorization and cookies) or negotiate subprotocols.
+  Use an upstream that accepts a connection without credentials. Keep secrets out
+  of the query string because request traces can include the full URI.
+
+  The upstream controls which models clients can access over WebSockets.
+  Passthrough skips Dynamo event validation, media processing, and session migration.
+  Without this flag the existing Dynamo realtime protocol is unchanged.
+
+  Environment variable: `DYN_DIRECT_WEBSOCKETS` accepts whitespace-separated paths.
+  Command-line values replace the environment setting.
+</ParamField>
+
 <ParamField path="--engine-url" type="string" default="[]">
   For `openai`, use one HTTP or HTTPS server URL per replica, optionally ending in `/v1`.
   For gRPC, specify the endpoint of one engine as `host:port`, `http://host:port`, or `grpc://host:port`. Repeat the

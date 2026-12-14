@@ -27,7 +27,7 @@ use dynamo_llm::entrypoint::EngineConfig as RsEngineConfig;
 use dynamo_llm::entrypoint::input::Input;
 use dynamo_mocker_engine::make_mocker_engine;
 use dynamo_model_card::frontend_config::{
-    ChatTemplateDefaults, FrontendApiConfig, MediaRejectionConfig, MetricsConfig,
+    ChatTemplateDefaults, DirectWebSockets, FrontendApiConfig, MediaRejectionConfig, MetricsConfig,
 };
 use dynamo_model_card::local_model::DEFAULT_HTTP_PORT;
 use dynamo_model_card::local_model::runtime_config::TokenizerBackend;
@@ -575,7 +575,7 @@ impl std::fmt::Debug for DirectEngines {
 impl EntrypointArgs {
     #[allow(clippy::too_many_arguments)]
     #[new]
-    #[pyo3(signature = (engine_type, model_path=None, model_name=None, endpoint_id=None, template_file=None, router_config=None, kv_cache_block_size=None, http_host=None, http_port=None, http_metrics_port=None, tls_cert_path=None, tls_key_path=None, extra_engine_args=None, mocker_engine_args=None, runtime_config=None, namespace=None, namespace_prefix=None, is_prefill=false, is_decode=false, migration_limit=0, migration_max_seq_len=None, chat_engine_factory=None, ais_perf_config=None, *, tls_client_ca_cert_path=None, metrics_prefix=None, enable_anthropic_api=None, enable_systemone_api=None, strip_anthropic_preamble=None, enable_streaming_tool_dispatch=None, enable_streaming_reasoning_dispatch=None, reasoning_field_name=None, tokenizer_backend=None, tokenizer_fallback=None, batch_gateway_url=None, reject_media=None, reject_media_status_code=None, default_chat_template_kwargs=None, direct_backend=None, engine_urls=None, native_tool_call_parser=None, native_reasoning_parser=None))]
+    #[pyo3(signature = (engine_type, model_path=None, model_name=None, endpoint_id=None, template_file=None, router_config=None, kv_cache_block_size=None, http_host=None, http_port=None, http_metrics_port=None, tls_cert_path=None, tls_key_path=None, extra_engine_args=None, mocker_engine_args=None, runtime_config=None, namespace=None, namespace_prefix=None, is_prefill=false, is_decode=false, migration_limit=0, migration_max_seq_len=None, chat_engine_factory=None, ais_perf_config=None, *, tls_client_ca_cert_path=None, metrics_prefix=None, enable_anthropic_api=None, enable_systemone_api=None, strip_anthropic_preamble=None, enable_streaming_tool_dispatch=None, enable_streaming_reasoning_dispatch=None, reasoning_field_name=None, tokenizer_backend=None, tokenizer_fallback=None, batch_gateway_url=None, reject_media=None, reject_media_status_code=None, default_chat_template_kwargs=None, direct_backend=None, engine_urls=None, direct_websockets=None, native_tool_call_parser=None, native_reasoning_parser=None))]
     pub fn new(
         py: Python<'_>,
         engine_type: EngineType,
@@ -617,6 +617,7 @@ impl EntrypointArgs {
         default_chat_template_kwargs: Option<&Bound<'_, PyAny>>,
         direct_backend: Option<String>,
         engine_urls: Option<Vec<String>>,
+        direct_websockets: Option<Vec<String>>,
         native_tool_call_parser: Option<String>,
         native_reasoning_parser: Option<String>,
     ) -> PyResult<Self> {
@@ -731,6 +732,34 @@ impl EntrypointArgs {
             ));
         }
 
+        let paths = direct_websockets.unwrap_or_default();
+        if !paths.is_empty()
+            && (!matches!(engine_type, EngineType::Dynamic)
+                || direct_backend.as_deref() != Some("openai"))
+        {
+            return Err(PyValueError::new_err(
+                "--direct-websocket requires --direct --direct-backend openai",
+            ));
+        }
+        let direct = if let Some(backend) = direct_backend {
+            let factory = resolve_direct_backend(&backend).map_err(PyValueError::new_err)?;
+            let specs = direct_engine_specs(&backend, &engine_urls.unwrap_or_default())
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            if !paths.is_empty() {
+                let routes =
+                    direct_websocket_config(&specs, &paths).map_err(PyValueError::new_err)?;
+                frontend_api_config
+                    .get_or_insert_with(FrontendApiConfig::default)
+                    .set_direct_websockets(routes);
+            }
+            Some(DirectEngines {
+                backend: factory,
+                specs,
+            })
+        } else {
+            None
+        };
+
         Ok(EntrypointArgs {
             engine_type,
             model_path,
@@ -763,18 +792,7 @@ impl EntrypointArgs {
             migration_max_seq_len,
             chat_engine_factory,
             ais_perf_config,
-            direct: direct_backend
-                .map(|backend| {
-                    let factory =
-                        resolve_direct_backend(&backend).map_err(PyValueError::new_err)?;
-                    let specs = direct_engine_specs(&backend, &engine_urls.unwrap_or_default())
-                        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                    Ok::<_, PyErr>(DirectEngines {
-                        backend: factory,
-                        specs,
-                    })
-                })
-                .transpose()?,
+            direct,
         })
     }
 }
@@ -991,6 +1009,30 @@ fn direct_engine_specs(
         .collect()
 }
 
+/// Use the same normalized origin as HTTP. A WebSocket upgrade has no
+/// typed generation request from which to select an engine.
+fn direct_websocket_config(
+    specs: &[DirectEngineSpec],
+    paths: &[String],
+) -> Result<DirectWebSockets, String> {
+    let [engine] = specs else {
+        return Err("--direct-websocket requires exactly one --engine-url".into());
+    };
+    let mut routes = DirectWebSockets {
+        api_root: engine.url.clone(),
+        realtime: false,
+        speech: false,
+    };
+    for path in paths {
+        match path.as_str() {
+            "/v1/realtime" => routes.realtime = true,
+            "/v1/audio/speech/stream" => routes.speech = true,
+            _ => return Err(format!("Unsupported --direct-websocket path {path:?}")),
+        }
+    }
+    Ok(routes)
+}
+
 async fn select_engine(
     #[allow(unused_variables)] distributed_runtime: super::DistributedRuntime,
     args: EntrypointArgs,
@@ -1175,6 +1217,16 @@ mod direct_engine_tests {
         let urls = ["https://engine", "https://engine:443/v1/"].map(String::from);
         let specs = direct_engine_specs("openai", &urls).unwrap();
         assert_eq!(specs[0], specs[1]);
+    }
+
+    #[test]
+    fn direct_websockets_use_the_normalized_http_root_and_only_selected_paths() {
+        let specs = direct_engine_specs("openai", &["https://ENGINE:443".into()]).unwrap();
+        let routes = direct_websocket_config(&specs, &["/v1/audio/speech/stream".into()]).unwrap();
+        assert_eq!(routes.api_root, "https://engine/v1/");
+        assert!(routes.speech);
+        assert!(!routes.realtime);
+        assert!(direct_websocket_config(&specs, &["/v1/realtime/".into()]).is_err());
     }
 
     #[test]

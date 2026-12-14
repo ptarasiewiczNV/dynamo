@@ -209,6 +209,16 @@ fn default_reasoning_field() -> ReasoningField {
     }
 }
 
+/// Opt-in WebSocket routes for one directly connected OpenAI server.
+/// The upstream owns the application protocol for the lifetime of the socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectWebSockets {
+    /// Normalized HTTP(S) API root, including the trailing `/v1/`.
+    pub api_root: String,
+    pub realtime: bool,
+    pub speech: bool,
+}
+
 /// Frontend API behavior consumed by the HTTP service.
 ///
 /// Groups endpoint-surface and streaming-behavior settings that originate from
@@ -223,6 +233,7 @@ pub struct FrontendApiConfig {
     reasoning_field: ReasoningField,
     media_rejection: MediaRejectionConfig,
     chat_template_defaults: ChatTemplateDefaults,
+    direct_websockets: Option<DirectWebSockets>,
 }
 
 impl FrontendApiConfig {
@@ -239,6 +250,7 @@ impl FrontendApiConfig {
             reasoning_field,
             media_rejection: MediaRejectionConfig::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
+            direct_websockets: None,
         }
     }
 
@@ -259,6 +271,7 @@ impl FrontendApiConfig {
             reasoning_field,
             media_rejection: MediaRejectionConfig::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
+            direct_websockets: None,
         }
     }
 
@@ -330,6 +343,14 @@ impl FrontendApiConfig {
         self.media_rejection = media_rejection;
     }
 
+    pub fn direct_websockets(&self) -> Option<&DirectWebSockets> {
+        self.direct_websockets.as_ref()
+    }
+
+    pub fn set_direct_websockets(&mut self, config: DirectWebSockets) {
+        self.direct_websockets = Some(config);
+    }
+
     pub fn chat_template_defaults(&self) -> &ChatTemplateDefaults {
         &self.chat_template_defaults
     }
@@ -348,6 +369,7 @@ impl Default for FrontendApiConfig {
             reasoning_field: default_reasoning_field(),
             media_rejection: Default::default(),
             chat_template_defaults: ChatTemplateDefaults::default(),
+            direct_websockets: None,
         }
     }
 }
