@@ -14,3 +14,4 @@
 //! An experimental engine kind joins [`crate::engine`] when it is ready.
 
 pub mod actions;
+pub mod omni;

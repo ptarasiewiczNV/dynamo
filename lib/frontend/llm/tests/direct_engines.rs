@@ -710,10 +710,6 @@ async fn watch_hosted_policies_in(
     router_config: RouterConfig,
     policy: impl Fn(&str) -> Arc<dyn ActionEngine> + Send + Sync + 'static,
 ) -> DistributedRuntime {
-    let runtime = Runtime::from_current().unwrap();
-    let drt = DistributedRuntime::new(runtime, DistributedConfig::process_local())
-        .await
-        .unwrap();
     let config = WorkerConfig {
         namespace: namespace.to_string(),
         ..WorkerConfig::default()
@@ -728,6 +724,20 @@ async fn watch_hosted_policies_in(
             url: url.to_string(),
         })
         .collect();
+    watch_direct_engines(manager, namespace, router_config, specs, factory).await
+}
+
+async fn watch_direct_engines(
+    manager: Arc<ModelManager>,
+    namespace: &str,
+    router_config: RouterConfig,
+    specs: Vec<DirectEngineSpec>,
+    factory: DirectEngineFactory,
+) -> DistributedRuntime {
+    let runtime = Runtime::from_current().unwrap();
+    let drt = DistributedRuntime::new(runtime, DistributedConfig::process_local())
+        .await
+        .unwrap();
     serve_direct_engines_with_shutdown_drain(&drt, specs, factory, SHUTDOWN_DRAIN)
         .await
         .unwrap();
@@ -1097,4 +1107,439 @@ async fn least_loaded_routes_action_sessions_to_idle_policy_until_active_session
     drop(tx3);
     drop(s3);
     drt.shutdown();
+}
+
+/// Only the upstream server is simulated. Both HTTP hops, the plugin,
+/// discovery, route selection and Omni dispatch run in process.
+async fn openai_frontend(
+    replicas: impl IntoIterator<Item = axum::Router>,
+    endpoints: &[EndpointType],
+) -> (
+    u16,
+    DistributedRuntime,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    use axum::{Json, routing::get};
+    use dynamo_model_card::frontend_config::FrontendApiConfig;
+    use serde_json::json;
+    use tokio::net::TcpListener;
+
+    let mut specs = Vec::new();
+    let mut servers = Vec::new();
+    for routes in replicas {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        specs.push(DirectEngineSpec {
+            url: format!("http://{}", upstream.local_addr().unwrap()),
+        });
+        servers.push((
+            upstream,
+            routes.route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "speech"}]})) }),
+            ),
+        ));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut api = FrontendApiConfig::default();
+    api.enable_omni_sessions();
+    let service = HttpService::builder()
+        .port(port)
+        .frontend_api_config(api)
+        .build()
+        .unwrap();
+    for &endpoint in endpoints {
+        service.enable_model_endpoint(endpoint, true).unwrap();
+    }
+    let mut registry = EnginePluginRegistry::default();
+    dynamo_openai::plugin::register(&mut registry).unwrap();
+    let namespace = "direct-openai";
+    let factory = host::direct_engine_factory(
+        registry
+            .resolve(EngineHost::Direct, "openai", &EngineParameters::empty())
+            .unwrap(),
+        DirectEngineOptions {
+            namespace: namespace.into(),
+            model_path: None,
+        },
+    );
+    let manager = service.state().manager_clone();
+    let drt = watch_direct_engines(
+        manager.clone(),
+        namespace,
+        RouterConfig::default(),
+        specs,
+        factory,
+    )
+    .await;
+    for (upstream, routes) in servers {
+        let shutdown = drt.primary_token();
+        tokio::spawn(async move {
+            axum::serve(upstream, routes)
+                .with_graceful_shutdown(shutdown.cancelled_owned())
+                .await
+                .unwrap();
+        });
+    }
+    let server = service
+        .spawn_with_listener(drt.primary_token(), listener)
+        .await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !service.state().is_ready()
+            || !manager.serving_ready_display_names().contains("speech")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("direct OpenAI model must be ready");
+    (port, drt, server)
+}
+
+#[tokio::test]
+async fn openai_direct_routes_chat_completions_and_speech() {
+    use axum::{Json, Router, body::Body, routing::post};
+    use serde_json::{Value, json};
+
+    let release = Arc::new(Notify::new());
+    let gate = release.clone();
+    let routes = Router::new()
+        .route("/v1/chat/completions", post(|Json(request): Json<Value>| async move {
+            assert_eq!(request["model"], "speech");
+            assert_eq!(request["stream"], true);
+            assert_eq!(request["messages"][0]["content"][0]["input_audio"]["data"], "AAAA");
+            let chunk = json!({
+                "id": "chat-1", "model": "speech", "object": "chat.completion.chunk", "created": 1,
+                "choices": [{"index": 0, "delta": {"role":"assistant", "content":"hello"}, "finish_reason":"stop"}]
+            });
+            ([("content-type","text/event-stream")], format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+        }))
+        .route("/v1/completions", post(|Json(request): Json<Value>| async move {
+            assert_eq!(request["prompt"], "hello");
+            assert_eq!(request["stream"], true);
+            let chunk = json!({
+                "id": "cmpl-1", "model": "speech", "object": "text_completion", "created": 1,
+                "choices": [{"index": 0, "text": "world", "finish_reason": "stop", "logprobs": null}]
+            });
+            ([("content-type","text/event-stream")], format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+        }))
+        .route("/v1/audio/speech", post(move |Json(request): Json<Value>| async move {
+            assert_eq!(request["input"], "hello");
+            assert_eq!(request["response_format"], "pcm");
+            assert!(request.get("nvext").is_none());
+            let stream = async_stream::stream! {
+                yield Ok::<_, std::io::Error>(&b"\x00\x01"[..]);
+                gate.notified().await;
+                yield Ok(&b"\xff\xfe"[..]);
+            };
+            ([("content-type", "audio/pcm")], Body::from_stream(stream))
+        }));
+    let endpoints = [
+        EndpointType::Chat,
+        EndpointType::Completion,
+        EndpointType::Audios,
+    ];
+    let (port, drt, server) = openai_frontend([routes], &endpoints).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}/v1");
+    let chat = client.post(format!("{base}/chat/completions")).json(&json!({
+        "model":"speech", "stream":false,
+        "messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}]}]
+    })).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(chat["choices"][0]["message"]["content"], "hello", "{chat}");
+
+    let completion = client
+        .post(format!("{base}/completions"))
+        .json(&json!({"model": "speech", "prompt": "hello", "stream": false}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(completion["choices"][0]["text"], "world", "{completion}");
+
+    let mut speech = client
+        .post(format!("{base}/audio/speech"))
+        .json(&json!({
+            "model":"speech", "input":"hello", "response_format":"pcm"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(speech.headers()["content-type"], "audio/pcm");
+    // Upstream withholds the tail until the first bytes reach the client.
+    assert_eq!(speech.chunk().await.unwrap().unwrap().as_ref(), b"\x00\x01");
+    release.notify_one();
+    assert_eq!(speech.bytes().await.unwrap().as_ref(), b"\xff\xfe");
+    drt.shutdown();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn omni_buffers_native_audio_without_encoding_it_as_json() {
+    let routes = axum::Router::new().route(
+        "/v1/audio/speech",
+        axum::routing::post(|| async {
+            ([("content-type", "audio/mpeg")], [0_u8, 255, 42].to_vec())
+        }),
+    );
+    let (port, drt, server) = openai_frontend([routes], &[EndpointType::Audios]).await;
+    let response = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/v1/audio/speech"))
+        .timeout(Duration::from_secs(5))
+        .json(&serde_json::json!({"model":"speech","input":"hello","response_format":"mp3"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()["content-type"], "audio/mpeg");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), &[0, 255, 42]);
+    drt.shutdown();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn openai_direct_reports_missing_upstream_route() {
+    let (port, drt, server) =
+        openai_frontend([axum::Router::new()], &[EndpointType::Completion]).await;
+    let response = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/v1/completions"))
+        .timeout(Duration::from_secs(10))
+        .json(&serde_json::json!({"model":"speech","prompt":"hello"}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("POST /v1/completions"), "{body}");
+    drt.shutdown();
+    server.await.unwrap().unwrap();
+}
+
+mod direct_websockets {
+    use super::*;
+    use axum::extract::{
+        RawQuery,
+        ws::{CloseFrame, Message as Upstream, WebSocketUpgrade, close_code},
+    };
+    use axum::{
+        Router,
+        http::{HeaderMap, StatusCode},
+        routing::get,
+    };
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{client::IntoClientRequest, protocol::frame::coding::CloseCode},
+    };
+
+    const REALTIME: &str = "/v1/realtime";
+    const SPEECH: &str = "/v1/audio/speech/stream";
+
+    #[tokio::test]
+    async fn native_sessions_route_once_and_stay_on_the_selected_replica() {
+        let replicas = ["one", "two"].map(|id| {
+            Router::new().route(
+                REALTIME,
+                get(move |ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        socket.send(Upstream::Text(id.into())).await.unwrap();
+                        while let Some(Ok(Upstream::Text(_))) = socket.recv().await {
+                            socket.send(Upstream::Text(id.into())).await.unwrap();
+                        }
+                    })
+                }),
+            )
+        });
+        let (port, drt, server) = openai_frontend(replicas, &[EndpointType::Chat]).await;
+        let url = format!("ws://127.0.0.1:{port}{REALTIME}");
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut seen = std::collections::HashSet::new();
+            while seen.len() < 2 {
+                let (mut client, _) = connect_async(&url).await.unwrap();
+                let greeting = client.next().await.unwrap().unwrap().into_text().unwrap();
+                for _ in 0..2 {
+                    client.send(Message::Text("next".into())).await.unwrap();
+                    assert_eq!(
+                        client.next().await.unwrap().unwrap().into_text().unwrap(),
+                        greeting
+                    );
+                }
+                seen.insert(greeting.to_string());
+                client.close(None).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both replicas must serve sessions");
+        drt.shutdown();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn realtime_relays_server_first_frames_query_and_close_without_client_headers() {
+        const QUERY: &str = "model=speech&tag=one%2Btwo&tag=three";
+        const CREATED: &str = r#"{"type":"session.created","vendor_session":"unique-upstream"}"#;
+        const UPDATE: &str = r#"{"type":"vendor.update","model":"speech"}"#;
+        let routes = Router::new().route(
+            "/v1/realtime",
+            get(
+                |ws: WebSocketUpgrade, RawQuery(query): RawQuery, headers: HeaderMap| async move {
+                    assert_eq!(query.as_deref(), Some(QUERY));
+                    for name in ["authorization", "cookie", "x-client-id"] {
+                        assert!(!headers.contains_key(name), "forwarded {name}");
+                    }
+                    ws.on_upgrade(|mut socket| async move {
+                        socket.send(Upstream::Text(CREATED.into())).await.unwrap();
+                        let frame = socket.recv().await.unwrap().unwrap();
+                        socket.send(frame).await.unwrap();
+                        socket
+                            .send(Upstream::Close(Some(CloseFrame {
+                                code: close_code::NORMAL,
+                                reason: "upstream complete".into(),
+                            })))
+                            .await
+                            .unwrap();
+                    })
+                },
+            ),
+        );
+        let (port, drt, server) = openai_frontend([routes], &[EndpointType::Chat]).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut request = format!("ws://127.0.0.1:{port}/v1/realtime?{QUERY}")
+                .into_client_request()
+                .unwrap();
+            let headers = request.headers_mut();
+            headers.insert("authorization", "Bearer test".parse().unwrap());
+            headers.insert("cookie", "test=1".parse().unwrap());
+            headers.insert("x-client-id", "local".parse().unwrap());
+            let (mut client, _) = connect_async(request).await.unwrap();
+            // The upstream owns session.created. No local event may precede it
+            // or intervene between it and the vendor-specific echo.
+            assert_eq!(
+                client.next().await.unwrap().unwrap(),
+                Message::Text(CREATED.into())
+            );
+            client.send(Message::Text(UPDATE.into())).await.unwrap();
+            assert_eq!(
+                client.next().await.unwrap().unwrap(),
+                Message::Text(UPDATE.into())
+            );
+            let Message::Close(Some(close)) = client.next().await.unwrap().unwrap() else {
+                panic!("expected upstream close frame");
+            };
+            assert_eq!(close.code, CloseCode::Normal);
+            assert_eq!(close.reason.as_str(), "upstream complete");
+            client.flush().await.unwrap();
+        })
+        .await
+        .expect("realtime session stalled");
+        drt.shutdown();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn speech_returns_binary_audio_before_text_input_finishes() {
+        let closed = Arc::new(Notify::new());
+        let upstream_closed = closed.clone();
+        let routes = Router::new().route(
+            "/v1/audio/speech/stream",
+            get(move |ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    assert_eq!(
+                        socket.recv().await.unwrap().unwrap(),
+                        Upstream::Text("first".into())
+                    );
+                    socket
+                        .send(Upstream::Binary(vec![0, 255, 1, 128].into()))
+                        .await
+                        .unwrap();
+                    let tail = socket.recv().await.unwrap().unwrap();
+                    socket.send(tail).await.unwrap();
+                    assert!(matches!(socket.recv().await, Some(Ok(Upstream::Close(_)))));
+                    socket.flush().await.unwrap();
+                    upstream_closed.notify_one();
+                })
+            }),
+        );
+        let (port, drt, server) = openai_frontend([routes], &[EndpointType::Audios]).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (mut client, _) =
+                connect_async(format!("ws://127.0.0.1:{port}/v1/audio/speech/stream"))
+                    .await
+                    .unwrap();
+            client.send(Message::Text("first".into())).await.unwrap();
+            assert_eq!(
+                client.next().await.unwrap().unwrap(),
+                Message::Binary(vec![0, 255, 1, 128].into())
+            );
+            client.send(Message::Text("done".into())).await.unwrap();
+            assert_eq!(
+                client.next().await.unwrap().unwrap(),
+                Message::Text("done".into())
+            );
+            client.close(None).await.unwrap();
+            closed.notified().await;
+        })
+        .await
+        .expect("speech session stalled");
+        drt.shutdown();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn handshake_refusals_keep_status_but_hide_upstream_details() {
+        let routes = Router::new().route(
+            REALTIME,
+            get(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("x-private", "secret")],
+                    "secret",
+                )
+            }),
+        );
+        let (port, drt, server) = openai_frontend([routes], &[EndpointType::Chat]).await;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        for (path, status) in [
+            (REALTIME, StatusCode::TOO_MANY_REQUESTS),
+            (SPEECH, StatusCode::NOT_FOUND),
+        ] {
+            // Read the complete HTTP rejection body, even if it arrives after the headers.
+            let request = format!("ws://127.0.0.1:{port}{path}")
+                .into_client_request()
+                .unwrap();
+            let response = client
+                .get(format!("http://127.0.0.1:{port}{path}"))
+                .headers(request.into_parts().0.headers)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            assert!(!response.headers().contains_key("x-private"));
+            let body = response.json::<serde_json::Value>().await.unwrap();
+            assert_eq!(body["error"]["code"], status.as_u16());
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("WebSocket")
+            );
+            assert!(!body.to_string().contains("secret"));
+        }
+        drt.shutdown();
+        server.await.unwrap().unwrap();
+    }
 }

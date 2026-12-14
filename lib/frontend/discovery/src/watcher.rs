@@ -1120,6 +1120,25 @@ impl ModelWatcher {
                 worker_set.rerank_engine = Some(Arc::new(push_router));
             }
 
+            use dynamo_frontend_protocols::types::experimental::omni::{
+                OmniFrame, SESSION_CAPABILITY,
+            };
+            if supports_generate_capability(card, SESSION_CAPABILITY)
+                && self
+                    .drt
+                    .direct_dispatch::<OmniFrame, Annotated<OmniFrame>>()
+                    .is_some()
+            {
+                let router =
+                    PushRouter::<OmniFrame, Annotated<OmniFrame>>::from_client_with_options(
+                        client.clone(),
+                        router_config.router_mode,
+                        dynamo_router_host::plugins::push_router_options(),
+                    )
+                    .await?;
+                worker_set.omni_engine = Some(Arc::new(router));
+            }
+
             if card.model_type.supports_chat() {
                 let chat_router = PushRouter::<
                     NvCreateChatCompletionRequest,

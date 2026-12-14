@@ -122,6 +122,11 @@ pub struct AudioData {
     /// Base64-encoded audio data (if data_source is "b64_json")
     #[serde(skip_serializing_if = "Option::is_none")]
     pub b64_json: Option<String>,
+
+    /// In-process audio chunks never cross a serialization boundary.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub bytes: Option<bytes::Bytes>,
 }
 
 /// Response structure for audio speech generation
@@ -443,6 +448,7 @@ mod tests {
     #[test]
     fn audio_data_url_omitted_when_none() {
         let d = AudioData {
+            bytes: None,
             output_format: "wav".into(),
             url: None,
             b64_json: Some("xyz==".into()),
@@ -455,6 +461,7 @@ mod tests {
     #[test]
     fn audio_data_round_trip_url_path() {
         let d = AudioData {
+            bytes: None,
             output_format: "opus".into(),
             url: Some("http://x/a.ogg".into()),
             b64_json: None,

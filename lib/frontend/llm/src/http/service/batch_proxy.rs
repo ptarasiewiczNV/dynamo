@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use axum::{Json, Router};
+use axum::response::Response;
 use dynamo_runtime::config::environment_names::llm as env_llm;
 use futures::StreamExt;
 use http_body_util::{BodyExt, Limited};
@@ -17,7 +17,7 @@ use reqwest::Url;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use super::{RouteDoc, validate_extension_route_path};
+use super::{RouteDoc, error::proxy_error, validate_extension_route_path};
 use dynamo_http_server::write_timeout::ConnectionDeadline;
 
 #[derive(Clone)]
@@ -180,18 +180,6 @@ fn remove_hop_headers(headers: &mut HeaderMap) {
     ] {
         headers.remove(name);
     }
-}
-
-fn proxy_error(status: StatusCode, message: &'static str) -> Response {
-    (
-        status,
-        Json(serde_json::json!({"error": {
-            "message": message,
-            "type": if status.is_client_error() { "invalid_request_error" } else { "server_error" },
-            "code": status.as_u16()
-        }})),
-    )
-        .into_response()
 }
 
 async fn forward(State(state): State<ProxyState>, request: Request) -> Response {

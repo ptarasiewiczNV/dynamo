@@ -5,6 +5,7 @@
 //! WorkerSet owns a complete pipeline (engines, KV router, prefill router) built
 //! from its specific ModelDeploymentCard.
 
+use crate::experimental::omni::OmniSessionEngine;
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
@@ -221,6 +222,7 @@ pub struct WorkerSet {
     pub(crate) audios_engine: Option<OpenAIAudiosStreamingEngine>,
     pub(crate) transcriptions_engine: Option<OpenAITranscriptionsStreamingEngine>,
     pub(crate) tensor_engine: Option<TensorStreamingEngine>,
+    pub(crate) omni_engine: Option<OmniSessionEngine>,
     pub(crate) realtime_engine: Option<RealtimeBidirectionalEngine>,
     pub(crate) action_engine: Option<ActionBidirectionalEngine>,
     pub(crate) generate_engine: Option<GenerateStreamingEngine>,
@@ -297,6 +299,7 @@ impl WorkerSet {
             audios_engine: None,
             transcriptions_engine: None,
             tensor_engine: None,
+            omni_engine: None,
             realtime_engine: None,
             action_engine: None,
             generate_engine: None,
@@ -776,6 +779,7 @@ impl WorkerSet {
             tensor_engine: lora_context_engine(&self.tensor_engine, &lora_name),
             // Realtime is bidirectional, so the server-streaming LoRA context wrapper cannot
             // inject the adapter identity. Fail closed instead of serving the base weights.
+            omni_engine: None,
             realtime_engine: None,
             // Bidirectional like Realtime: no LoRA context wrapper, so fail closed.
             action_engine: None,

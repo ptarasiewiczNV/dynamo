@@ -7165,6 +7165,9 @@ fn decode_audio_chunks(response: &NvAudioSpeechResponse) -> Result<Vec<Bytes>, S
         .data
         .iter()
         .map(|audio| {
+            if let Some(bytes) = &audio.bytes {
+                return Ok(bytes.clone());
+            }
             let encoded = audio
                 .b64_json
                 .as_deref()
