@@ -1792,7 +1792,6 @@ impl HttpServiceConfigBuilder {
         systemone_enabled: bool,
         enable_batch_endpoints: bool,
     ) -> Result<Vec<(EndpointType, Vec<RouteDoc>, axum::Router)>> {
-        let mut routes = Vec::new();
         // Add chat completions route with conditional middleware
         let (chat_docs, chat_route) = super::openai::chat_completions_router(
             state.clone(),
@@ -1835,26 +1834,19 @@ impl HttpServiceConfigBuilder {
             (transcriptions_docs, transcriptions_route),
         );
         endpoint_routes.insert(EndpointType::Actions, (actions_docs, actions_route));
-        // Passthrough routes have their own readiness check. The HTTP model
-        // does not advertise a typed Dynamo realtime engine.
-        let sockets = state.frontend_api_config.direct_websockets();
-        if let Some(target) = sockets.filter(|s| s.realtime) {
-            let (docs, route) =
-                super::websocket::direct::router(state.clone(), &target.api_root, "/v1/realtime")?;
-            routes.push((EndpointType::Realtime, docs, route));
-        } else {
+        // A direct WebSocket checks upstream readiness instead of the typed engine flag.
+        let mut routes = super::websocket::direct::routes(
+            &state,
+            state.frontend_api_config.direct_websockets(),
+        )?;
+        if !routes
+            .iter()
+            .any(|(endpoint, _, _)| *endpoint == EndpointType::Realtime)
+        {
             endpoint_routes.insert(
                 EndpointType::Realtime,
                 super::realtime::realtime_router(state.clone(), None),
             );
-        }
-        if let Some(target) = sockets.filter(|s| s.speech) {
-            let (docs, route) = super::websocket::direct::router(
-                state.clone(),
-                &target.api_root,
-                "/v1/audio/speech/stream",
-            )?;
-            routes.push((EndpointType::Audios, docs, route));
         }
         endpoint_routes.insert(EndpointType::Responses, (responses_docs, responses_route));
 

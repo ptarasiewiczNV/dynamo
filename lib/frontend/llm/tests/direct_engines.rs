@@ -1114,7 +1114,7 @@ async fn least_loaded_routes_action_sessions_to_idle_policy_until_active_session
 async fn openai_frontend(
     routes: axum::Router,
     endpoints: &[EndpointType],
-    direct_websockets: bool,
+    websocket_paths: &[&str],
 ) -> (
     u16,
     DistributedRuntime,
@@ -1134,12 +1134,10 @@ async fn openai_frontend(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut api = FrontendApiConfig::default();
-    if direct_websockets {
-        api.set_direct_websockets(DirectWebSockets {
-            api_root: format!("{url}/v1/"),
-            realtime: true,
-            speech: true,
-        });
+    if !websocket_paths.is_empty() {
+        api.set_direct_websockets(
+            DirectWebSockets::new(format!("{url}/v1/"), websocket_paths).unwrap(),
+        );
     }
     let service = HttpService::builder()
         .port(port)
@@ -1235,7 +1233,7 @@ async fn openai_direct_routes_chat_completions_and_speech() {
         EndpointType::Completion,
         EndpointType::Audios,
     ];
-    let (port, drt, server) = openai_frontend(routes, &endpoints, false).await;
+    let (port, drt, server) = openai_frontend(routes, &endpoints, &[]).await;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -1282,7 +1280,7 @@ async fn openai_direct_routes_chat_completions_and_speech() {
 #[tokio::test]
 async fn openai_direct_reports_missing_upstream_route() {
     let (port, drt, server) =
-        openai_frontend(axum::Router::new(), &[EndpointType::Completion], false).await;
+        openai_frontend(axum::Router::new(), &[EndpointType::Completion], &[]).await;
     let response = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/v1/completions"))
         .timeout(Duration::from_secs(10))
@@ -1316,6 +1314,9 @@ mod direct_websockets {
         },
     };
 
+    const REALTIME: &str = "/v1/realtime";
+    const SPEECH: &str = "/v1/audio/speech/stream";
+
     #[tokio::test]
     async fn realtime_relays_server_first_frames_query_and_close_without_client_headers() {
         const QUERY: &str = "model=speech&tag=one%2Btwo&tag=three";
@@ -1344,7 +1345,7 @@ mod direct_websockets {
                 },
             ),
         );
-        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Chat], true).await;
+        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Chat], &[REALTIME]).await;
         tokio::time::timeout(Duration::from_secs(10), async {
             let mut request = format!("ws://127.0.0.1:{port}/v1/realtime?{QUERY}")
                 .into_client_request()
@@ -1402,7 +1403,7 @@ mod direct_websockets {
                 })
             }),
         );
-        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Audios], true).await;
+        let (port, drt, server) = openai_frontend(routes, &[EndpointType::Audios], &[SPEECH]).await;
         tokio::time::timeout(Duration::from_secs(10), async {
             let (mut client, _) =
                 connect_async(format!("ws://127.0.0.1:{port}/v1/audio/speech/stream"))
@@ -1428,16 +1429,18 @@ mod direct_websockets {
     }
 
     #[tokio::test]
-    async fn websocket_routes_are_opt_in_and_upstream_refusals_precede_client_upgrade() {
-        for (enabled, expected) in [
-            (false, StatusCode::NOT_FOUND),
-            (true, StatusCode::BAD_GATEWAY),
-        ] {
+    async fn websocket_routes_are_independently_opt_in() {
+        for enabled in [&[][..], &[REALTIME], &[SPEECH], &[REALTIME, SPEECH]] {
             let routes = Router::new().fallback(|| async { StatusCode::FORBIDDEN });
             let (port, drt, server) =
                 openai_frontend(routes, &[EndpointType::Chat, EndpointType::Audios], enabled).await;
-            for path in ["realtime", "audio/speech/stream"] {
-                let url = format!("ws://127.0.0.1:{port}/v1/{path}");
+            for path in [REALTIME, SPEECH] {
+                let expected = if enabled.contains(&path) {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::NOT_FOUND
+                };
+                let url = format!("ws://127.0.0.1:{port}{path}");
                 let result = tokio::time::timeout(Duration::from_secs(10), connect_async(&url))
                     .await
                     .unwrap();
@@ -1449,5 +1452,53 @@ mod direct_websockets {
             drt.shutdown();
             server.await.unwrap().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn handshake_refusals_keep_status_but_hide_upstream_details() {
+        let routes = Router::new().route(
+            REALTIME,
+            get(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("x-private", "secret")],
+                    "secret",
+                )
+            }),
+        );
+        let (port, drt, server) =
+            openai_frontend(routes, &[EndpointType::Chat], &[REALTIME, SPEECH]).await;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        for (path, status) in [
+            (REALTIME, StatusCode::TOO_MANY_REQUESTS),
+            (SPEECH, StatusCode::NOT_FOUND),
+        ] {
+            // Read the complete HTTP rejection body, even if it arrives after the headers.
+            let request = format!("ws://127.0.0.1:{port}{path}")
+                .into_client_request()
+                .unwrap();
+            let response = client
+                .get(format!("http://127.0.0.1:{port}{path}"))
+                .headers(request.into_parts().0.headers)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            assert!(!response.headers().contains_key("x-private"));
+            let body = response.json::<serde_json::Value>().await.unwrap();
+            assert_eq!(body["error"]["code"], status.as_u16());
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("WebSocket")
+            );
+            assert!(!body.to_string().contains("secret"));
+        }
+        drt.shutdown();
+        server.await.unwrap().unwrap();
     }
 }

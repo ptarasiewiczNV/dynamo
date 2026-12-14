@@ -13,11 +13,12 @@ use axum::{
     response::Response,
     routing::get,
 };
+use dynamo_model_card::{endpoint_type::EndpointType, frontend_config::DirectWebSockets};
 use reqwest::Url;
-use tokio_tungstenite::{Connector, connect_async_tls_with_config};
+use tokio_tungstenite::{Connector, connect_async_tls_with_config, tungstenite::Error as WsError};
 
 use super::{State as ServiceState, relay, upgrade};
-use crate::http::service::RouteDoc;
+use crate::http::service::{RouteDoc, error::proxy_error};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -27,15 +28,15 @@ struct Target {
     connector: Connector,
 }
 
-pub(in crate::http::service) fn router(
-    state: Arc<ServiceState>,
-    api_root: &str,
-    path: &'static str,
-) -> anyhow::Result<(Vec<RouteDoc>, Router)> {
-    // Only the two paths registered by the HTTP service can reach an engine.
-    // The incoming Host, path, credentials and upgrade headers stay on this hop.
-    let mut url = Url::parse(api_root)?.join(path)?;
-    let (scheme, connector) = match url.scheme() {
+pub(in crate::http::service) fn routes(
+    state: &Arc<ServiceState>,
+    config: Option<&DirectWebSockets>,
+) -> anyhow::Result<Vec<(EndpointType, Vec<RouteDoc>, Router)>> {
+    let Some(config) = config else {
+        return Ok(Vec::new());
+    };
+    let mut root = Url::parse(&config.api_root)?;
+    let (scheme, connector) = match root.scheme() {
         "http" => ("ws", Connector::Plain),
         "https" => {
             // The workspace links both ring and aws-lc. Pick a provider locally.
@@ -51,27 +52,56 @@ pub(in crate::http::service) fn router(
         }
         _ => anyhow::bail!("a direct WebSocket requires an HTTP(S) engine URL"),
     };
-    url.set_scheme(scheme)
+    root.set_scheme(scheme)
         .map_err(|_| anyhow::anyhow!("invalid WebSocket engine URL"))?;
-    let target = Arc::new(Target {
-        state,
-        url,
-        connector,
-    });
-    let route = Router::new().route(path, get(connect)).with_state(target);
-    Ok((vec![RouteDoc::new(Method::GET, path)], route))
+    let mut routes = Vec::new();
+    for &(endpoint, path) in config.routes() {
+        let target = Arc::new(Target {
+            state: state.clone(),
+            url: root.join(path)?,
+            connector: connector.clone(),
+        });
+        let route = Router::new().route(path, get(connect)).with_state(target);
+        routes.push((endpoint, vec![RouteDoc::new(Method::GET, path)], route));
+    }
+    Ok(routes)
+}
+
+fn handshake_error(error: WsError) -> Response {
+    // Upstream headers and diagnostics may contain credentials or request data.
+    if let WsError::Http(response) = error {
+        let status = response.status();
+        match status {
+            StatusCode::NOT_FOUND
+            | StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::NOT_IMPLEMENTED => {
+                return proxy_error(status, "Upstream WebSocket route is unavailable");
+            }
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
+                return proxy_error(status, "Upstream WebSocket server is busy or unavailable");
+            }
+            _ if status.is_client_error() => {
+                return proxy_error(status, "Upstream rejected the WebSocket request");
+            }
+            _ => {}
+        }
+    }
+    proxy_error(
+        StatusCode::BAD_GATEWAY,
+        "Upstream WebSocket handshake failed",
+    )
 }
 
 async fn connect(
     State(target): State<Arc<Target>>,
     RawQuery(query): RawQuery,
     client: WebSocketUpgrade,
-) -> Result<Response, StatusCode> {
+) -> Response {
     let state = &target.state;
     // Direct passthrough requires exactly one configured engine. Its existing
     // model probe withdraws it from the catalog when it becomes unavailable.
     if !state.is_ready() || !state.manager().has_any_ready_model() {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+        return proxy_error(StatusCode::SERVICE_UNAVAILABLE, "No ready WebSocket server");
     }
     let mut url = target.url.clone();
     url.set_query(query.as_deref());
@@ -81,13 +111,16 @@ async fn connect(
         connect_async_tls_with_config(url.as_str(), None, true, Some(target.connector.clone()));
     let (upstream, _) = tokio::select! {
         biased;
-        _ = state.cancel_token().cancelled() => return Err(StatusCode::SERVICE_UNAVAILABLE),
-        result = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake) => {
-            result.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
-                .map_err(|_| StatusCode::BAD_GATEWAY)?
+        _ = state.cancel_token().cancelled() => {
+            return proxy_error(StatusCode::SERVICE_UNAVAILABLE, "Frontend is shutting down");
+        }
+        result = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake) => match result {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(error)) => return handshake_error(error),
+            Err(_) => return proxy_error(StatusCode::GATEWAY_TIMEOUT, "Upstream WebSocket handshake timed out"),
         }
     };
-    Ok(upgrade(client, state.clone(), move |writer, reader, _| {
+    upgrade(client, state.clone(), move |writer, reader, _| {
         Box::pin(relay::relay(writer, reader, upstream))
-    }))
+    })
 }

@@ -746,8 +746,13 @@ impl EntrypointArgs {
             let specs = direct_engine_specs(&backend, &engine_urls.unwrap_or_default())
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             if !paths.is_empty() {
-                let routes =
-                    direct_websocket_config(&specs, &paths).map_err(PyValueError::new_err)?;
+                let [engine] = specs.as_slice() else {
+                    return Err(PyValueError::new_err(
+                        "--direct-websocket requires exactly one --engine-url",
+                    ));
+                };
+                let routes = DirectWebSockets::new(engine.url.clone(), &paths)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
                 frontend_api_config
                     .get_or_insert_with(FrontendApiConfig::default)
                     .set_direct_websockets(routes);
@@ -1009,30 +1014,6 @@ fn direct_engine_specs(
         .collect()
 }
 
-/// Use the same normalized origin as HTTP. A WebSocket upgrade has no
-/// typed generation request from which to select an engine.
-fn direct_websocket_config(
-    specs: &[DirectEngineSpec],
-    paths: &[String],
-) -> Result<DirectWebSockets, String> {
-    let [engine] = specs else {
-        return Err("--direct-websocket requires exactly one --engine-url".into());
-    };
-    let mut routes = DirectWebSockets {
-        api_root: engine.url.clone(),
-        realtime: false,
-        speech: false,
-    };
-    for path in paths {
-        match path.as_str() {
-            "/v1/realtime" => routes.realtime = true,
-            "/v1/audio/speech/stream" => routes.speech = true,
-            _ => return Err(format!("Unsupported --direct-websocket path {path:?}")),
-        }
-    }
-    Ok(routes)
-}
-
 async fn select_engine(
     #[allow(unused_variables)] distributed_runtime: super::DistributedRuntime,
     args: EntrypointArgs,
@@ -1217,16 +1198,6 @@ mod direct_engine_tests {
         let urls = ["https://engine", "https://engine:443/v1/"].map(String::from);
         let specs = direct_engine_specs("openai", &urls).unwrap();
         assert_eq!(specs[0], specs[1]);
-    }
-
-    #[test]
-    fn direct_websockets_use_the_normalized_http_root_and_only_selected_paths() {
-        let specs = direct_engine_specs("openai", &["https://ENGINE:443".into()]).unwrap();
-        let routes = direct_websocket_config(&specs, &["/v1/audio/speech/stream".into()]).unwrap();
-        assert_eq!(routes.api_root, "https://engine/v1/");
-        assert!(routes.speech);
-        assert!(!routes.realtime);
-        assert!(direct_websocket_config(&specs, &["/v1/realtime/".into()]).is_err());
     }
 
     #[test]

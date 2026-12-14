@@ -14,6 +14,7 @@ use dynamo_runtime::config::{
     is_truthy,
 };
 
+use crate::endpoint_type::EndpointType;
 use crate::reasoning_field::ReasoningField;
 
 /// Metrics naming controls for frontend-owned services.
@@ -215,8 +216,31 @@ fn default_reasoning_field() -> ReasoningField {
 pub struct DirectWebSockets {
     /// Normalized HTTP(S) API root, including the trailing `/v1/`.
     pub api_root: String,
-    pub realtime: bool,
-    pub speech: bool,
+    routes: Vec<(EndpointType, &'static str)>,
+}
+
+impl DirectWebSockets {
+    pub fn new(api_root: String, paths: &[impl AsRef<str>]) -> anyhow::Result<Self> {
+        const SUPPORTED: [(EndpointType, &str); 2] = [
+            (EndpointType::Realtime, "/v1/realtime"),
+            (EndpointType::Audios, "/v1/audio/speech/stream"),
+        ];
+        let mut routes = Vec::new();
+        for path in paths {
+            let path = path.as_ref();
+            let Some(route) = SUPPORTED.iter().find(|(_, allowed)| *allowed == path) else {
+                anyhow::bail!("Unsupported --direct-websocket path {path:?}");
+            };
+            if !routes.contains(route) {
+                routes.push(*route);
+            }
+        }
+        Ok(Self { api_root, routes })
+    }
+
+    pub fn routes(&self) -> &[(EndpointType, &'static str)] {
+        &self.routes
+    }
 }
 
 /// Frontend API behavior consumed by the HTTP service.
@@ -400,6 +424,15 @@ impl ChatTemplateDefaults {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_websocket_paths_are_allowlisted_and_registered_once() {
+        let root = "https://engine/v1/";
+        let speech = "/v1/audio/speech/stream";
+        let config = DirectWebSockets::new(root.into(), &[speech, speech]).unwrap();
+        assert_eq!(config.routes(), &[(EndpointType::Audios, speech)]);
+        assert!(DirectWebSockets::new(root.into(), &["/v1/realtime/"]).is_err());
+    }
 
     #[test]
     fn optional_flags_return_none_when_all_values_are_unspecified() {

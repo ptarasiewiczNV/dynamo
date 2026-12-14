@@ -1037,6 +1037,11 @@ the [sidecar support notes](https://github.com/ai-dynamo/dynamo/blob/main/lib/si
   Use an upstream that accepts a connection without credentials. Keep secrets out
   of the query string because request traces can include the full URI.
 
+  Dynamo connects to the upstream before accepting the client upgrade. If the
+  upstream rejects the handshake, Dynamo preserves HTTP 4xx, 501, and 503 status
+  codes and sends a local error message. Connection failures return 502. A
+  handshake that takes longer than 10 seconds returns 504.
+
   The upstream controls which models clients can access over WebSockets.
   Passthrough skips Dynamo event validation, media processing, and session migration.
   Without this flag the existing Dynamo realtime protocol is unchanged.
