@@ -14,15 +14,17 @@
 //! adapter in-process.
 //!
 //! The host drives any [`EngineKind`] it can dispatch to: an [`LLMEngine`](crate::LLMEngine)
-//! through the token pipeline, and an experimental
+//! through the token pipeline, a [`RawEngine`](crate::RawEngine) through the
+//! frontend's typed text routers, and an experimental
 //! [`ActionEngine`](crate::experimental::actions::ActionEngine) through
-//! one bidirectional stream of opaque frames per session. A [`RawEngine`](crate::RawEngine)
-//! is not served in direct mode yet.
+//! one bidirectional stream of opaque frames per session.
 //!
 //! An engine that stops serving ([`EngineKind`]'s `engine_lost`) leaves
 //! discovery and is probed again until it serves, then registered again. An
 //! engine whose configuration this frontend rejects is logged as an error and
 //! not probed again.
+
+mod raw;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -43,8 +45,8 @@ use dynamo_runtime::discovery::DiscoveryInstance;
 use dynamo_runtime::pipeline::network::StreamPrologueError;
 use dynamo_runtime::pipeline::network::egress::addressed_router::pre_stream_failure_error;
 use dynamo_runtime::pipeline::{
-    AddressedRequest, AsyncEngine, AsyncEngineContextProvider, Context, Error, ManyIn, ManyOut,
-    ResponseStream, SingleIn, StreamingDispatch,
+    AddressedRequest, AsyncEngine, AsyncEngineContext, AsyncEngineContextProvider, Context, Data,
+    Error, ManyIn, ManyOut, ResponseStream, SingleIn, StreamingDispatch,
 };
 use dynamo_runtime::protocols::annotated::Annotated;
 use futures::future::BoxFuture;
@@ -62,6 +64,10 @@ use crate::worker::{
     EngineKind, WorkerConfig, build_local_model, resolve_model_type, resolve_worker_type_and_needs,
     validate_llm_model_input,
 };
+
+/// Direct raw dispatch sets this request metadata to the selected
+/// [`EndpointType::as_str`](dynamo_model_card::endpoint_type::EndpointType::as_str) value.
+pub const RAW_ENDPOINT_METADATA_KEY: &str = "dynamo.endpoint";
 
 /// Delay after the first failed probe, and before the first probe of an engine
 /// that stopped serving. It doubles after each failed probe and each time the
@@ -135,6 +141,7 @@ impl DirectEngineOptions {
 #[derive(Default)]
 pub struct DirectDispatch {
     adapters: parking_lot::RwLock<HashMap<u64, Arc<EngineAdapter>>>,
+    raw: Arc<raw::RawDispatch>,
     /// Action engines, which serve their sessions without an adapter.
     actions: parking_lot::RwLock<HashMap<u64, Arc<dyn ActionEngine>>>,
     /// One supervisor per engine. Nothing waits for them on shutdown: an
@@ -158,66 +165,25 @@ impl StreamingDispatch<PreprocessedRequest, Annotated<LLMEngineOutput>> for Dire
         &self,
         request: SingleIn<AddressedRequest<PreprocessedRequest>>,
     ) -> Result<ManyOut<Annotated<LLMEngineOutput>>, Error> {
-        let (addressed, context) = request.transfer(());
+        let (addressed, context) = request.into_parts();
         let establish_timeout = addressed.establish_timeout();
         let (request, _, instance) = addressed.into_parts();
-        let instance_id = instance
-            .ok_or_else(|| {
-                error(
-                    ErrorType::CannotConnect,
-                    "direct dispatch needs the routed instance",
-                )
-            })?
-            .id();
-        let adapter = self
-            .adapters
-            .read()
-            .get(&instance_id)
-            .cloned()
-            .ok_or_else(|| {
-                error(
-                    ErrorType::CannotConnect,
-                    format!("engine {instance_id} is not serving"),
-                )
-            })?;
+        let (instance_id, adapter) = routed_engine(&self.adapters, instance)?;
         // As on the request plane: the engine has this long to open its
         // response stream, and a failure before the stream reports the engine
         // down, so a retry does not pick it again.
         let engine_context = context.context();
         let setup = adapter.generate(Context::rejoin(request, context));
-        let stream = match establish_timeout {
-            Some(timeout) => tokio::time::timeout(timeout, setup).await.map_err(|_| {
-                tracing::warn!(
-                    request_id = engine_context.id(),
-                    instance_id,
-                    timeout_secs = timeout.as_secs_f64(),
-                    "engine did not establish its response stream before the timeout"
-                );
-                error(
-                    ErrorType::ResponseTimeout,
-                    format!(
-                        "engine {instance_id} did not establish its response stream within {timeout:?}"
-                    ),
-                )
-            })?,
-            None => setup.await,
-        };
-        match stream {
-            Ok(stream) => Ok(stream),
-            // The client went away, not the engine: end the stream, as the
-            // request plane does, instead of reporting the engine down.
-            Err(_) if engine_context.is_stopped() || engine_context.is_killed() => Ok(
-                ResponseStream::new(Box::pin(futures::stream::empty()), engine_context),
-            ),
-            Err(setup_error) => {
-                let engine_error: &(dyn std::error::Error + 'static) = setup_error.as_ref();
-                Err(pre_stream_failure_error(StreamPrologueError::new(
-                    setup_error.to_string(),
-                    DynamoError::from(engine_error),
-                ))
-                .into())
-            }
-        }
+        establish(
+            instance_id,
+            establish_timeout,
+            engine_context,
+            setup,
+            |failure| {
+                pre_stream_failure_error(StreamPrologueError::new(failure.to_string(), failure))
+            },
+        )
+        .await
     }
 
     async fn generate_bidirectional(
@@ -231,6 +197,65 @@ impl StreamingDispatch<PreprocessedRequest, Annotated<LLMEngineOutput>> for Dire
             "engines dialed directly take unary requests only",
         )
         .into())
+    }
+}
+
+fn routed_engine<E: ?Sized>(
+    engines: &parking_lot::RwLock<HashMap<u64, Arc<E>>>,
+    instance: Option<Instance>,
+) -> Result<(u64, Arc<E>), DynamoError> {
+    let id = instance
+        .ok_or_else(|| {
+            error(
+                ErrorType::CannotConnect,
+                "direct dispatch needs the routed instance",
+            )
+        })?
+        .id();
+    let engine = engines.read().get(&id).cloned().ok_or_else(|| {
+        error(
+            ErrorType::CannotConnect,
+            format!("engine {id} is not serving"),
+        )
+    })?;
+    Ok((id, engine))
+}
+
+async fn establish<T: Data>(
+    instance_id: u64,
+    establish_timeout: Option<Duration>,
+    engine_context: Arc<dyn AsyncEngineContext>,
+    setup: impl Future<Output = Result<ManyOut<T>, Error>>,
+    map_failure: fn(DynamoError) -> DynamoError,
+) -> Result<ManyOut<T>, Error> {
+    let stream = match establish_timeout {
+        Some(timeout) => tokio::time::timeout(timeout, setup).await.map_err(|_| {
+            tracing::warn!(
+                request_id = engine_context.id(),
+                instance_id,
+                timeout_secs = timeout.as_secs_f64(),
+                "engine did not establish its response stream before the timeout"
+            );
+            error(
+                ErrorType::ResponseTimeout,
+                format!(
+                    "engine {instance_id} did not establish its response stream within {timeout:?}"
+                ),
+            )
+        })?,
+        None => setup.await,
+    };
+    match stream {
+        Ok(stream) => Ok(stream),
+        // The client went away, not the engine: end the stream, as the
+        // request plane does, instead of reporting the engine down.
+        Err(_) if engine_context.is_stopped() || engine_context.is_killed() => Ok(
+            ResponseStream::new(Box::pin(futures::stream::empty()), engine_context),
+        ),
+        Err(setup_error) => {
+            let engine_error: &(dyn std::error::Error + 'static) = setup_error.as_ref();
+            Err(map_failure(DynamoError::from(engine_error)).into())
+        }
     }
 }
 
@@ -275,7 +300,7 @@ impl StreamingDispatch<ActionFrame, ActionResponse> for DirectDispatch {
                 Box::pin(futures::stream::empty()),
                 session,
             )),
-            Err(setup_error) => Err(action_session_open_error(setup_error).into()),
+            Err(setup_error) => Err(engine_open_error(setup_error).into()),
         }
     }
 }
@@ -357,6 +382,7 @@ async fn serve_engines(
         dispatch.clone(),
     )
     .and_then(|()| drt.register_direct_dispatch::<ActionFrame, ActionResponse>(dispatch.clone()))
+    .and_then(|()| dispatch.raw.register(drt))
     .map_err(|register_error| {
         error(
             ErrorType::Backend(BackendError::InvalidArgument),
@@ -456,8 +482,13 @@ impl DirectEngineHost {
                     .write()
                     .insert(self.instance_id, action.clone());
             }
-            // `validate_direct_engine` rejected it before `start`.
-            EngineKind::Raw(_) => {}
+            EngineKind::Raw(raw) => {
+                self.dispatch
+                    .raw
+                    .engines
+                    .write()
+                    .insert(self.instance_id, raw.clone());
+            }
         }
         let mut hosted = HostedEngine {
             engine,
@@ -494,8 +525,6 @@ impl DirectEngineHost {
                 tracing::warn!(url = %self.spec.url, %unregister_error, "engine unregistration failed");
             }
         }
-        // Only the map `start` put this engine in: every LLM request reads
-        // `adapters`, and every session open reads `actions`.
         match &hosted.engine {
             EngineKind::Llm(_) => {
                 self.dispatch.adapters.write().remove(&self.instance_id);
@@ -503,7 +532,9 @@ impl DirectEngineHost {
             EngineKind::Action(_) => {
                 self.dispatch.actions.write().remove(&self.instance_id);
             }
-            EngineKind::Raw(_) => {}
+            EngineKind::Raw(_) => {
+                self.dispatch.raw.engines.write().remove(&self.instance_id);
+            }
         }
         hosted.engine_cleanup.cancel();
         self.cleanup(&hosted.engine).await;
@@ -620,17 +651,21 @@ impl DirectEngineHost {
             config.model_name = engine_config.model.clone();
         }
         let card = match engine {
-            EngineKind::Action(_) => {
-                // An action policy has no LLM artifacts for Dynamo to fetch,
-                // and serves its sessions as one aggregated worker.
+            EngineKind::Action(_) | EngineKind::Raw(_) => {
+                // The engine processes the raw request itself. These cards need
+                // no tokenizer, model files or KV event subscriptions.
                 let local_model = build_local_model(&config, engine_config, true, None).await?;
                 let mut card = local_model.into_card();
-                card.model_type = ModelType::Actions;
+                card.model_type = if matches!(engine, EngineKind::Action(_)) {
+                    ModelType::Actions
+                } else {
+                    resolve_model_type(&config)?
+                };
                 card.model_input = ModelInput::Text;
                 card.worker_type = Some(WorkerType::Aggregated);
                 card
             }
-            EngineKind::Llm(_) | EngineKind::Raw(_) => {
+            EngineKind::Llm(_) => {
                 let model_type = resolve_model_type(&config)?;
                 let (worker_type, needs) = resolve_worker_type_and_needs(&config);
 
@@ -697,8 +732,7 @@ enum ProbeError {
 
 /// Check an engine this frontend built before starting it. As the sidecar
 /// `Worker` checks, an `LLMEngine` needs token input, since only the token
-/// pipeline's requests have a direct dispatch to reach it. An action engine
-/// serves its sessions as one aggregated worker.
+/// pipeline reaches its adapter. Action and raw engines are aggregated.
 fn validate_direct_engine(engine: &EngineKind, config: &WorkerConfig) -> Result<(), DynamoError> {
     match engine {
         EngineKind::Llm(_) => validate_llm_model_input(config.model_input),
@@ -712,10 +746,7 @@ fn validate_direct_engine(engine: &EngineKind, config: &WorkerConfig) -> Result<
             ))
         }
         EngineKind::Action(_) => Ok(()),
-        EngineKind::Raw(_) => Err(error(
-            ErrorType::Backend(BackendError::InvalidArgument),
-            "a RawEngine is not served in direct mode",
-        )),
+        EngineKind::Raw(_) => raw::validate(config),
     }
 }
 
@@ -886,7 +917,7 @@ fn error(error_type: ErrorType, message: impl Into<String>) -> DynamoError {
 /// build, as `Internal`.
 const UNCLASSIFIED_REASON: &str = "runtime.unclassified";
 
-/// The error the router gets for an action session its engine failed to open.
+/// The error the router gets when a raw request or action session fails to open.
 ///
 /// An engine types its errors `Backend(..)`, and the router's fault detection
 /// reads top-level types: it reports the instance down for `CannotConnect`,
@@ -910,7 +941,7 @@ const UNCLASSIFIED_REASON: &str = "runtime.unclassified";
 /// has engines type their errors. A canonical class is top-level whatever its
 /// reason: `Unavailable` with `backend.cannot_connect` passes unchanged, and
 /// the router does not report an instance down for it.
-fn action_session_open_error(setup_error: DynamoError) -> DynamoError {
+fn engine_open_error(setup_error: DynamoError) -> DynamoError {
     // Read once: `error_type` checks the error's class against its reason.
     let engine_type = setup_error.error_type();
     let unclassified = matches!(
@@ -941,6 +972,8 @@ fn action_session_open_error(setup_error: DynamoError) -> DynamoError {
 
 #[cfg(test)]
 mod tests {
+    mod raw_dispatch;
+
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use crate::disagg::DisaggregationMode;
@@ -964,6 +997,26 @@ mod tests {
     const A: &str = "http://127.0.0.1:30001";
     /// Tokens per KV block, as the engines report it.
     const BLOCK_SIZE: usize = 16;
+
+    async fn wait_for_model_card(drt: &DistributedRuntime) -> ModelDeploymentCard {
+        use dynamo_runtime::discovery::DiscoveryEvent;
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut events = drt
+                .discovery()
+                .list_and_watch(DiscoveryQuery::AllModels, None)
+                .await
+                .unwrap();
+            while let Some(event) = events.next().await {
+                if let DiscoveryEvent::Added(card) = event.unwrap() {
+                    return card.deserialize_model().unwrap();
+                }
+            }
+            panic!("discovery closed before registration");
+        })
+        .await
+        .expect("engine did not publish its model card")
+    }
 
     /// What the test controls about one listed engine, across incarnations.
     #[derive(Default)]
@@ -1294,7 +1347,14 @@ mod tests {
             .output_options(OutputOptions::default())
             .build()
             .unwrap();
-        let instance = Instance {
+        (
+            dispatch,
+            AddressedRequest::for_instance(request, test_instance()),
+        )
+    }
+
+    fn test_instance() -> Instance {
+        Instance {
             namespace: "direct-dispatch".to_string(),
             component: "backend".to_string(),
             endpoint: "generate".to_string(),
@@ -1302,8 +1362,7 @@ mod tests {
             transport: TransportType::Direct(A.to_string()),
             device_type: None,
             request_plane_codec: None,
-        };
-        (dispatch, AddressedRequest::for_instance(request, instance))
+        }
     }
 
     #[tokio::test]
@@ -1524,17 +1583,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let card = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let cards = drt.discovery().list(DiscoveryQuery::AllModels).await;
-                if let Some(card) = cards.unwrap().first() {
-                    break card.deserialize_model::<ModelDeploymentCard>().unwrap();
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the engine must register its model card");
+        let card = wait_for_model_card(&drt).await;
         assert_eq!(
             card.runtime_config.runtime_data[DIRECT_KV_EVENTS_ENDPOINTS_RUNTIME_KEY],
             serde_json::json!({"0": "tcp://10.30.1.241:5557"})
@@ -1866,17 +1915,7 @@ mod tests {
             serve_direct_engines(&drt, vec![DirectEngineSpec { url: A.to_string() }], factory)
                 .await
                 .unwrap();
-        let card = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let cards = drt.discovery().list(DiscoveryQuery::AllModels).await;
-                if let Some(card) = cards.unwrap().first() {
-                    break card.deserialize_model::<ModelDeploymentCard>().unwrap();
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the policy must register its model card");
+        let card = wait_for_model_card(&drt).await;
         assert_eq!(card.name(), "policy");
         assert_eq!(card.model_type, ModelType::Actions);
         assert_eq!(card.model_input, ModelInput::Text);
@@ -1927,46 +1966,18 @@ mod tests {
     }
 
     #[test]
-    fn direct_mode_serves_llm_and_aggregated_action_engines_only() {
-        struct NoRaw;
-
-        #[async_trait]
-        impl crate::RawEngine for NoRaw {
-            async fn start(&self, _worker_id: u64) -> Result<EngineConfig, DynamoError> {
-                unreachable!("a rejected engine is not started")
-            }
-
-            async fn generate(
-                &self,
-                _request: serde_json::Value,
-                _ctx: GenerateContext,
-            ) -> Result<BoxStream<'static, Result<serde_json::Value, DynamoError>>, DynamoError>
-            {
-                unreachable!("a rejected engine serves nothing")
-            }
-
-            async fn cleanup(&self) -> Result<(), DynamoError> {
-                Ok(())
-            }
-        }
-
-        let config = WorkerConfig::default();
+    fn action_engines_require_aggregated_mode() {
         let action = EngineKind::Action(Arc::new(FakeActionEngine {
             state: Arc::default(),
             refusal: None,
         }));
-        validate_direct_engine(&action, &config).unwrap();
+        validate_direct_engine(&action, &WorkerConfig::default()).unwrap();
         let prefill = WorkerConfig {
             disaggregation_mode: DisaggregationMode::Prefill,
             ..WorkerConfig::default()
         };
-        for (engine, config) in [
-            (action, &prefill),
-            (EngineKind::Raw(Arc::new(NoRaw)), &config),
-        ] {
-            let rejected = validate_direct_engine(&engine, config).unwrap_err();
-            assert!(is_configuration_error(&rejected), "{rejected}");
-        }
+        let rejected = validate_direct_engine(&action, &prefill).unwrap_err();
+        assert!(is_configuration_error(&rejected), "{rejected}");
     }
 
     #[test]
